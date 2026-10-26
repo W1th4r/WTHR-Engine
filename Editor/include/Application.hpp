@@ -36,6 +36,6 @@ protected:
 	PhysicsWorld m_World;
 	AppUI m_UI;
 	Scene m_ActiveScene;
-	AssetCompiler m_Compiler;
+	//AssetCompiler m_Compiler;
 	std::vector<std::unique_ptr<NetworkManager>> m_NetworkManager;
 };

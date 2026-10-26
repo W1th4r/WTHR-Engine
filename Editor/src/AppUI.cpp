@@ -13,93 +13,49 @@
 #include <filesystem>
 #include "misc/cpp/imgui_stdlib.h" // Path depending on your include directory
 #include <AudioManager.hpp>
+#include <windows.h>
+#include <shobjidl.h>
+#include <filesystem>
+#include <windows.h>
+#include <shobjidl.h>
 
-std::filesystem::path FileDialog::OpenFile()
-{
-	HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-	if (SUCCEEDED(hr))
-	{
-		IFileOpenDialog* pFileOpen;
-		std::filesystem::path path;
-		// Create the FileOpenDialog object
-		hr = CoCreateInstance(__uuidof(FileOpenDialog), NULL, CLSCTX_ALL,
-			__uuidof(IFileOpenDialog), reinterpret_cast<void**>(&pFileOpen));
-
-		if (SUCCEEDED(hr))
-		{
-			// Show the Open dialog box
-			hr = pFileOpen->Show(NULL);
-
-			if (SUCCEEDED(hr))
-			{
-				IShellItem* pItem;
-				// Get the selection from the dialog
-				hr = pFileOpen->GetResult(&pItem);
-
-				if (SUCCEEDED(hr))
-				{
-					PWSTR pszFilePath;
-					// Get the file path
-					hr = pItem->GetDisplayName(SIGDN_FILESYSPATH, &pszFilePath);
-
-					if (SUCCEEDED(hr))
-					{
-						// Use the file path (example: print to console)
-						std::wcout << L"Selected File: " << pszFilePath << std::endl;
-						path = std::filesystem::path(pszFilePath);
-						CoTaskMemFree(pszFilePath); // Free the memory allocated for the path
-					}
-					pItem->Release(); // Release the item pointer
-				}
-			}
-			pFileOpen->Release(); // Release the dialog pointer
-		}
-		CoUninitialize(); // Uninitialize COM
-		return path;
-	}
-	return std::filesystem::path();
-}
-
-std::filesystem::path FileDialog::OpenFolder()
-{
+std::filesystem::path FileDialog::OpenFile(const std::string& title, const std::vector<FileFilter>& filters) {
 	std::filesystem::path resultPath;
 
-	// 1. Initialize COM (Necessary for Shell objects)
 	HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-	if (FAILED(hr)) return resultPath;
+	bool shouldUninit = SUCCEEDED(hr);
 
-	IFileOpenDialog* pFileOpen;
+	IFileOpenDialog* pFileOpen = nullptr;
+	hr = CoCreateInstance(CLSID_FileOpenDialog, NULL, CLSCTX_ALL, IID_IFileOpenDialog, reinterpret_cast<void**>(&pFileOpen));
 
-	// 2. Create the FileOpenDialog object
-	hr = CoCreateInstance(CLSID_FileOpenDialog, NULL, CLSCTX_ALL,
-		IID_IFileOpenDialog, reinterpret_cast<void**>(&pFileOpen));
+	if (SUCCEEDED(hr)) {
+		std::wstring wTitle(title.begin(), title.end());
+		pFileOpen->SetTitle(wTitle.c_str());
 
-	if (SUCCEEDED(hr))
-	{
-		// 3. Set the options to "Pick Folders" instead of files
-		DWORD dwOptions;
-		if (SUCCEEDED(pFileOpen->GetOptions(&dwOptions)))
-		{
-			pFileOpen->SetOptions(dwOptions | FOS_PICKFOLDERS);
+		std::vector<COMDLG_FILTERSPEC> comFilters;
+		comFilters.reserve(filters.size());
+		for (const auto& filter : filters) {
+			comFilters.push_back({ filter.name.c_str(), filter.spec.c_str() });
 		}
 
-		// 4. Show the Dialog
+		if (!comFilters.empty()) {
+			pFileOpen->SetFileTypes(static_cast<UINT>(comFilters.size()), comFilters.data());
+			pFileOpen->SetFileTypeIndex(1);
+		}
+
 		hr = pFileOpen->Show(NULL);
 
-		// 5. Process the result if the user didn't hit cancel
-		if (SUCCEEDED(hr))
-		{
-			IShellItem* pItem;
+		if (SUCCEEDED(hr)) {
+			IShellItem* pItem = nullptr;
 			hr = pFileOpen->GetResult(&pItem);
-			if (SUCCEEDED(hr))
-			{
-				PWSTR pszFilePath;
+
+			if (SUCCEEDED(hr)) {
+				PWSTR pszFilePath = nullptr;
 				hr = pItem->GetDisplayName(SIGDN_FILESYSPATH, &pszFilePath);
 
-				if (SUCCEEDED(hr))
-				{
-					resultPath = std::filesystem::path(pszFilePath);
-					CoTaskMemFree(pszFilePath); // Important: Free the COM string
+				if (SUCCEEDED(hr)) {
+					resultPath = pszFilePath; // std::filesystem::path handles WCHAR directly
+					CoTaskMemFree(pszFilePath);
 				}
 				pItem->Release();
 			}
@@ -107,11 +63,106 @@ std::filesystem::path FileDialog::OpenFolder()
 		pFileOpen->Release();
 	}
 
-	CoUninitialize();
+	if (shouldUninit) CoUninitialize();
+	m_File.name = resultPath;
 	return resultPath;
 }
 
+std::filesystem::path FileDialog::OpenFolder(const std::string& title) {
+	std::filesystem::path resultPath;
 
+	HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+	bool shouldUninit = SUCCEEDED(hr);
+
+	IFileOpenDialog* pFileOpen = nullptr;
+	hr = CoCreateInstance(CLSID_FileOpenDialog, NULL, CLSCTX_ALL, IID_IFileOpenDialog, reinterpret_cast<void**>(&pFileOpen));
+
+	if (SUCCEEDED(hr)) {
+		std::wstring wTitle(title.begin(), title.end());
+		pFileOpen->SetTitle(wTitle.c_str());
+
+		// Enable folder selection option
+		FILEOPENDIALOGOPTIONS options;
+		if (SUCCEEDED(pFileOpen->GetOptions(&options))) {
+			pFileOpen->SetOptions(options | FOS_PICKFOLDERS);
+		}
+
+		hr = pFileOpen->Show(NULL);
+
+		if (SUCCEEDED(hr)) {
+			IShellItem* pItem = nullptr;
+			hr = pFileOpen->GetResult(&pItem);
+
+			if (SUCCEEDED(hr)) {
+				PWSTR pszFilePath = nullptr;
+				hr = pItem->GetDisplayName(SIGDN_FILESYSPATH, &pszFilePath);
+
+				if (SUCCEEDED(hr)) {
+					//TODO add working directroy to explorer panel
+					resultPath = pszFilePath;
+					CoTaskMemFree(pszFilePath);
+				}
+				pItem->Release();
+			}
+		}
+		pFileOpen->Release();
+	}
+
+	if (shouldUninit) CoUninitialize();
+	return resultPath;
+}
+
+std::filesystem::path FileDialog::SaveFile(const std::string& title, const std::string& defaultExtension, const std::vector<FileFilter>& filters) {
+	std::filesystem::path resultPath;
+
+	HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+	bool shouldUninit = SUCCEEDED(hr);
+
+	IFileSaveDialog* pFileSave = nullptr;
+	hr = CoCreateInstance(CLSID_FileSaveDialog, NULL, CLSCTX_ALL, IID_IFileSaveDialog, reinterpret_cast<void**>(&pFileSave));
+
+	if (SUCCEEDED(hr)) {
+		std::wstring wTitle(title.begin(), title.end());
+		pFileSave->SetTitle(wTitle.c_str());
+
+		std::wstring wDefExt(defaultExtension.begin(), defaultExtension.end());
+		pFileSave->SetDefaultExtension(wDefExt.c_str());
+
+		std::vector<COMDLG_FILTERSPEC> comFilters;
+		comFilters.reserve(filters.size());
+		for (const auto& filter : filters) {
+			comFilters.push_back({ filter.name.c_str(), filter.spec.c_str() });
+		}
+
+		if (!comFilters.empty()) {
+			pFileSave->SetFileTypes(static_cast<UINT>(comFilters.size()), comFilters.data());
+			pFileSave->SetFileTypeIndex(1);
+		}
+
+		hr = pFileSave->Show(NULL);
+
+		if (SUCCEEDED(hr)) {
+			IShellItem* pItem = nullptr;
+			hr = pFileSave->GetResult(&pItem);
+
+			if (SUCCEEDED(hr)) {
+				PWSTR pszFilePath = nullptr;
+				hr = pItem->GetDisplayName(SIGDN_FILESYSPATH, &pszFilePath);
+
+				if (SUCCEEDED(hr)) {
+					resultPath = pszFilePath;
+					m_File.name = resultPath;
+					CoTaskMemFree(pszFilePath);
+				}
+				pItem->Release();
+			}
+		}
+		pFileSave->Release();
+	}
+
+	if (shouldUninit) CoUninitialize();
+	return resultPath;
+}
 int nextGroupId = 0; // keep track somewhere in your editor state
 static void DrawEntity(entt::registry& registry, entt::entity e, Scene& scene)
 {
@@ -305,6 +356,7 @@ static void DrawEntity(entt::registry& registry, entt::entity e, Scene& scene)
 		ImGui::TreePop();
 	}
 }
+FileDialog::FileFilter FileDialog::m_File = FileDialog::FileFilter();
 
 
 void AppUI::Initialize(Scene& p_ActiveScene, Renderer& p_Renderer, WindowManager& p_WindowManagar, std::vector<std::unique_ptr<NetworkManager>>& p_NetworkManager)
@@ -323,8 +375,8 @@ void AppUI::Initialize(Scene& p_ActiveScene, Renderer& p_Renderer, WindowManager
 }
 static entt::entity ent;
 static entt::entity clipboard;
-static void InitDockSpace(const char*);
-void AppUI::Update()
+
+void AppUI::Update(float deltaTime)
 {
 	// 2. Setup Host Window Flags
 	ImGuiWindowFlags window_flags = ImGuiWindowFlags_NoDocking
@@ -338,8 +390,8 @@ void AppUI::Update()
 	m_AudioManger->Update(m_ActiveScene->GetRegistry());
 
 	ImGuiViewport* viewport = ImGui::GetMainViewport();
-	ImGui::SetNextWindowPos(viewport->Pos);
-	ImGui::SetNextWindowSize(viewport->Size);
+	ImGui::SetNextWindowPos(viewport->WorkPos);
+	ImGui::SetNextWindowSize(viewport->WorkSize);
 	ImGui::SetNextWindowViewport(viewport->ID);
 
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
@@ -358,20 +410,37 @@ void AppUI::Update()
 	{
 		ImGui::DockBuilderRemoveNode(dockspace_id); // Clear previous
 		ImGui::DockBuilderAddNode(dockspace_id, dockspace_flags | ImGuiDockNodeFlags_DockSpace);
-		ImGui::DockBuilderSetNodeSize(dockspace_id, viewport->Size);
+		ImGui::DockBuilderSetNodeSize(dockspace_id, viewport->WorkSize);
 
 		ImGuiID dock_main_id = dockspace_id;
 
-		// Split nodes
+		// 1. Primary Splits
 		ImGuiID dock_id_left = ImGui::DockBuilderSplitNode(dock_main_id, ImGuiDir_Left, 0.20f, nullptr, &dock_main_id);
 		ImGuiID dock_id_right = ImGui::DockBuilderSplitNode(dock_main_id, ImGuiDir_Right, 0.25f, nullptr, &dock_main_id);
 		ImGuiID dock_id_bottom = ImGui::DockBuilderSplitNode(dock_main_id, ImGuiDir_Down, 0.25f, nullptr, &dock_main_id);
 
-		// Dock Windows (Ensure names match ImGui::Begin() EXACTLY)
-		ImGui::DockBuilderDockWindow("Environment Settings", dock_id_left);
-		ImGui::DockBuilderDockWindow("ECS", dock_id_left);
+		// 2. Sub-split the LEFT column into Top and Bottom halves!
+		ImGuiID dock_id_left_bottom = 0;
+		ImGuiID dock_id_left_top = ImGui::DockBuilderSplitNode(dock_id_left, ImGuiDir_Up, 0.15f, nullptr, &dock_id_left_bottom);
+
+		// 2. Sub-split the BOTTOm column into LEFT and RIGHT halves!
+		ImGuiID dock_id_bottom_left = 0;
+		ImGuiID dock_id_bottom_right = ImGui::DockBuilderSplitNode(dock_id_bottom, ImGuiDir_Left, 0.50f, nullptr, &dock_id_bottom_left);
+
+
+		// 3. Dock Windows into their distinct sub-nodes
+		ImGui::DockBuilderDockWindow("Environment Settings", dock_id_left_top);    // Top half
+		ImGui::DockBuilderDockWindow("ECS", dock_id_left_bottom);                 // Bottom half
+		ImGui::DockBuilderDockWindow("Properties Inspector", dock_id_left_bottom);
+
 		ImGui::DockBuilderDockWindow("Network Clients Control Panel", dock_id_right);
 		ImGui::DockBuilderDockWindow("Network Server Control Panel", dock_id_bottom);
+
+
+		ImGui::DockBuilderDockWindow("Models", dock_id_bottom_left);
+		ImGui::DockBuilderDockWindow("Textures", dock_id_bottom_right);
+
+		ImGui::DockBuilderFinish(dockspace_id);
 
 		// CRITICAL: Leave dock_main_id empty so OpenGL shows through the center!
 
@@ -384,10 +453,6 @@ void AppUI::Update()
 	ImGui::End(); // End "DockSpace Host"
 	// Don't forget to call ImGui::End() for "DockSpace Window" where appropriate!
 	Render();
-	extern std::chrono::steady_clock::time_point lastFrame;
-	auto currentFrame = std::chrono::high_resolution_clock::now();
-	float deltaTime = std::chrono::duration<float>(currentFrame - lastFrame).count();
-
 	auto& registry = m_ActiveScene->GetRegistry();
 
 
@@ -618,14 +683,11 @@ void AppUI::Update()
 
 	// Set cursor X to center the button
 	ImGui::SetCursorPosX((windowSize.x - buttonSize.x) * 0.5f);
-
-	// Optional: center vertically in remaining space
-	// ImGui::SetCursorPosY((windowSize.y - buttonSize.y) * 0.5f);
-
+	// Position it neatly at the top of the content area (using standard window padding)
+	ImGui::SetCursorPosY(ImGui::GetStyle().WindowPadding.y*3);
+	
 	// Draw button
 	if (ImGui::Button("Play", buttonSize)) {
-		//Iterate all scritps and start
-
 		m_Editor.Play();
 		m_ActiveScene->m_Script.restartScripts();
 	}
@@ -639,27 +701,23 @@ void AppUI::Update()
 	if (ImGui::Button("Pause", buttonSize)) {
 
 		m_Editor.Pause();
-
 	}
 	ImGui::SetCursorPosX(ImGui::GetWindowSize().x / 2);
 	bool l_isPlaying = m_Editor.IsPlaying();
 	if (l_isPlaying)
 		ImGui::Text("Scene is playing");
 	else ImGui::Text("Scene is stopped");
-	
-
-	
 }
 
 void AppUI::Render()
 {
 	this->DrawMenuBar();
-	this->RenderEcs();
-	this->RenderInspectors();
-	this->RenderScripts();
-	this->RenderObjectInspector();
-	this->DrawNetworkServerPanel();
-	this->DrawNetworkClientsPanel();
+	if (m_States.showRenderEcs) this->RenderEcs();
+	if (m_States.showRenderInspectors) this->RenderInspectors();
+	if (m_States.showRenderScripts) this->RenderScripts();
+	if (m_States.showRenderObjectInspector) this->RenderObjectInspector();
+	if (m_States.showDrawNetworkServerPanel) this->DrawNetworkServerPanel();
+	if (m_States.showDrawNetworkClientsPanel) this->DrawNetworkClientsPanel();
 	if ((uint32_t)ent != 0)
 	{
 		entt::registry& reg = m_ActiveScene->GetRegistry();
@@ -677,7 +735,7 @@ void AppUI::RenderEcs()
 	auto& registry = m_ActiveScene->GetRegistry();
 	std::filesystem::path path = std::filesystem::current_path().concat("\\Default.sce");
 
-	ImGui::Begin("Environment Settings");
+	ImGui::Begin("Environment Settings", &m_States.showRenderEcs);
 	{
 		ImGui::TextDisabled("Global Lighting (The Sun)");
 
@@ -700,17 +758,23 @@ void AppUI::RenderEcs()
 	}
 	ImGui::End();
 	ImGui::Begin("ECS");
-	if (ImGui::Button("Save"))
+	if (FileDialog::m_File.name.size() != 0)
 	{
-		m_ActiveScene->Save(path);
+		ImGui::Text("File Name: \n%s", std::filesystem::path(FileDialog::m_File.name).string().c_str());
 	}
-
-	ImGui::SameLine(); // Put next button on the same row
-
-	if (ImGui::Button("Load"))
+	if (ImGui::Button("Open"))
 	{
+		auto path = FileDialog::OpenFile();
 		m_ActiveScene->Load(path);
 	}
+	ImGui::SameLine(); // Put next button on the same row
+	if (ImGui::Button("Save"))
+	{
+		auto path = FileDialog::SaveFile();
+		m_ActiveScene->Save(path);
+
+	}
+
 	ImGui::SameLine(); // Put next button on the same row
 
 	if (ImGui::Button("Clear"))
@@ -948,10 +1012,10 @@ void AppUI::RenderEcs()
 			std::string rotLabel = "Rotation##" + std::to_string((uint32_t)entity);
 
 			// Position
-			ImGui::SliderFloat3(posLabel.c_str(), &transform.position.x, -10.0f, 10.0f);
+			ImGui::DragFloat3(posLabel.c_str(), &transform.position.x);
 
 			// Scale
-			ImGui::SliderFloat3(scaleLabel.c_str(), &transform.scale.x, -10.0f, 10.0f);
+			ImGui::DragFloat3(scaleLabel.c_str(), &transform.scale.x);
 
 			// Rotation
 			ImGui::SliderFloat3(rotLabel.c_str(), &transform.rotation.x, -360.0f, 360.0f);
@@ -974,7 +1038,7 @@ void AppUI::RenderInspectors()
 	auto& registry = m_ActiveScene->GetRegistry();
 	std::filesystem::path path = std::filesystem::current_path().concat("\\Default.sce");
 
-	ImGui::Begin("Texture Inspector");
+	ImGui::Begin("Textures", &m_States.showRenderInspectors);
 
 	auto& m_Textures = m_ActiveScene->GetTextures();
 	static std::string currentTextureKey;
@@ -984,7 +1048,19 @@ void AppUI::RenderInspectors()
 		ImGui::Text("Current Texture: %s", name.c_str());
 		ImGui::Text("Current Texture Name: %s", std::filesystem::path(name).stem().string().c_str());
 
-		;
+		if (ImGui::Button("Remove texture"))
+		{
+			auto it = std::find_if(m_Textures.begin(), m_Textures.end(), [&](const auto& temp) {
+				return temp.first == name;
+				});
+
+			if (it != m_Textures.end())
+			{
+				m_Textures.erase(it);
+				break; // Stops the loop immediately to prevent a crash
+			}
+		}
+
 		// Display thumbnail if you have OpenGL ID
 		if (tex.id != 0) // assuming Texture struct has 'id' as GPU handle
 		{
@@ -1021,7 +1097,7 @@ void AppUI::RenderInspectors()
 
 	}
 
-	if (ImGui::BeginPopupModal("Load Texture", NULL, ImGuiWindowFlags_AlwaysAutoResize))
+	if (ImGui::BeginPopupModal("Textures", NULL, ImGuiWindowFlags_AlwaysAutoResize))
 	{
 		static char filepath[256] = "";
 		ImGui::InputText("File Path", filepath, IM_ARRAYSIZE(filepath));
@@ -1056,10 +1132,16 @@ void AppUI::RenderInspectors()
 	}
 
 	ImGui::End();
-
-	ImGui::Begin("Modal inspector");
-
-
+	static int index = -1;
+	ImGui::Begin("Models");
+	ImGui::InputInt("Model from pack", &index);
+	if (ImGui::Button("Load Pack"))
+	{
+		std::filesystem::path filePath;
+		filePath = std::filesystem::current_path() / "models" / "TreesV2" / "trees9.WTHR";
+		if (!std::filesystem::exists(filePath)) spdlog::error("File path doesn't exist!");
+		m_ActiveScene->CreateModelsFromPack(filePath, index);
+	}
 	if (ImGui::Button(("Load Model")))
 	{
 		std::filesystem::path filepath = FileDialog::OpenFile();
@@ -1090,10 +1172,6 @@ void AppUI::RenderInspectors()
 
 		ImGui::EndPopup();
 	}
-
-	ImGui::End();
-
-	ImGui::Begin("Registry Debug");
 
 	registry.view<Transform, ModelComponent>().each([&](auto entity, Transform& t, ModelComponent& mc) {
 		// Use a unique ID for each entity header
@@ -1127,11 +1205,44 @@ void AppUI::RenderInspectors()
 			ImGui::Text("Status: "); ImGui::SameLine();
 			ImGui::TextColored(loaded ? ImVec4(0, 1, 0, 1) : ImVec4(1, 0, 0, 1),
 				loaded ? "LOADED" : "PENDING");
+			ImGui::Spacing();
+
+			// Action Controls
+			if (loaded) {
+				// Red styling for destructive action
+				ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.6f, 0.15f, 0.15f, 1.0f));
+				ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.8f, 0.2f, 0.2f, 1.0f));
+
+				if (ImGui::Button("Unload Model")) {
+					mc.model->Reset(); // Free GPU/CPU buffers
+					if (registry.valid(entity)) // optional: check if entityity is valid
+					{
+						registry.destroy(entity); // deletes the entity and all its components
+					}
+				}
+				if (ImGui::IsItemHovered()) {
+					ImGui::SetTooltip("Frees mesh and texture memory from RAM/VRAM.");
+				}
+
+				ImGui::SameLine();
+				if (ImGui::Button("Detach Asset")) {
+					mc.model = nullptr; // Unbind from component
+				}
+				if (ImGui::IsItemHovered()) {
+					ImGui::SetTooltip("Removes this model assignment from the current entity.");
+				}
+
+				ImGui::PopStyleColor(2);
+			}
+			else {
+				if (ImGui::Button("Reload Model")) {
+					mc.model->Reload();
+				}
+			}
 			ImGui::EndGroup();
 
 			ImGui::Separator();
 
-			// --- SECTION: TRANSFORM (Using a Table for alignment) ---
 			if (ImGui::BeginTable("TransformTable", 2)) {
 				ImGui::TableNextRow();
 				ImGui::TableSetColumnIndex(0); ImGui::Text("Position");
@@ -1144,10 +1255,12 @@ void AppUI::RenderInspectors()
 				ImGui::EndTable();
 			}
 
-			// --- SECTION: PERFORMANCE/DEBUG ---
 			ImGui::SeparatorText("Performance");
-			ImGui::Text("Load Time: %.3f s", mc.model->m_LoadTime.count());
-			ImGui::TextDisabled("Ptr: %p", mc.model.get());
+			if (registry.valid(entity))
+			{
+				ImGui::Text("Load Time: %.3f s", mc.model->m_LoadTime.count());
+				ImGui::TextDisabled("Ptr: %p", mc.model.get());
+			}
 
 			ImGui::Unindent();
 			ImGui::Spacing();
@@ -1160,14 +1273,13 @@ void AppUI::RenderInspectors()
 void AppUI::RenderScripts()
 {
 	auto& registry = m_ActiveScene->GetRegistry();
-
 	m_Scripts.draw(registry, *m_ActiveScene);
 	m_Scripts.drawDebugPanel(registry);
 }
 
 void AppUI::RenderObjectInspector()
 {
-	ImGui::Begin("Properties Inspector", nullptr, ImGuiWindowFlags_NoCollapse);
+	ImGui::Begin("Properties Inspector", &m_States.showRenderObjectInspector, ImGuiWindowFlags_NoCollapse);
 	auto& m_SelectedEntity = ent;
 	if (m_SelectedEntity == entt::null || !m_ActiveScene->GetRegistry().valid(m_SelectedEntity))
 	{
@@ -1865,16 +1977,20 @@ void AppUI::DrawMenuBar()
 
 		if (ImGui::BeginMenu("View"))
 		{
-			// Use these to toggle your panel visibility if you add boolean flags
-			static bool showECS = true;
-			ImGui::MenuItem("ECS Panel", nullptr, &showECS);
+			// Menu Options
+			ImGui::MenuItem("ECS Panel", nullptr, &m_States.showRenderEcs);
+			ImGui::MenuItem("Inspectors Panel", nullptr, &m_States.showRenderInspectors);
+			ImGui::MenuItem("Object Inspector", nullptr, &m_States.showRenderObjectInspector);
+			ImGui::MenuItem("Audio Inspector", nullptr, &m_States.showDrawAudioComponentInspector);
+			ImGui::MenuItem("Scripts Panel", nullptr, &m_States.showRenderScripts);
 
-			static bool showPerf = true;
-			ImGui::MenuItem("Performance Overlay", nullptr, &showPerf);
+			ImGui::Separator(); // Adds a subtle visual divider
+
+			ImGui::MenuItem("Network Server Panel", nullptr, &m_States.showDrawNetworkServerPanel);
+			ImGui::MenuItem("Network Clients Panel", nullptr, &m_States.showDrawNetworkClientsPanel);
 
 			ImGui::EndMenu();
 		}
-
 		if (ImGui::BeginMenu("Help"))
 		{
 			if (ImGui::MenuItem("About")) { /* Show a modal or version info */ }
@@ -1896,7 +2012,7 @@ void AppUI::DrawNetworkServerPanel()
 	{
 		networkManager = static_cast<NetworkServer*>(m_NetworkManager[0].get());
 	}
-	ImGui::Begin("Network Server Control Panel");
+	ImGui::Begin("Network Server Control Panel", &m_States.showDrawNetworkServerPanel);
 
 	// --- SECTION 1: SERVER CONFIGURATION & LIFE CYCLE ---
 	static int port = 7777;
@@ -2000,7 +2116,7 @@ void AppUI::DrawNetworkServerPanel()
 }
 void AppUI::DrawNetworkClientsPanel()
 {
-	ImGui::Begin("Network Clients Control Panel");
+	ImGui::Begin("Network Clients Control Panel", &m_States.showDrawNetworkClientsPanel);
 
 	// --- CONFIGURATION DEFAULTS ---
 	static int targetPort = 7777;
@@ -2204,9 +2320,9 @@ void AppUI::DrawAudioComponentInspector(AudioComponent& audio) {
 		if (ImGui::Button("Play Preview")) {
 			audio.playRequested = true;
 			audio.stopRequested = false;
-		//	m_AudioManger->PlaySound(audio.assetPath);
+			//	m_AudioManger->PlaySound(audio.assetPath);
 
-			
+
 		}
 
 		ImGui::SameLine();
@@ -2219,45 +2335,4 @@ void AppUI::DrawAudioComponentInspector(AudioComponent& audio) {
 		ImGui::EndDisabled();
 	}
 	ImGui::End();
-}
-static void InitDockSpace(const char* dockspace_name)
-{
-	ImGuiIO& io = ImGui::GetIO();
-
-	if ((io.ConfigFlags & ImGuiConfigFlags_DockingEnable) && !std::filesystem::exists("imgui.ini"))
-	{
-		ImGuiID dockspace_id = ImGui::GetID(dockspace_name);
-
-		// 1. Clear any existing layout
-		ImGui::DockBuilderRemoveNode(dockspace_id);
-
-		// 2. Add full space node WITH the PassthruCentralNode flag!
-		ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace | ImGuiDockNodeFlags_PassthruCentralNode);
-		ImGui::DockBuilderSetNodeSize(dockspace_id, io.DisplaySize);
-
-		// 3. Define layout nodes
-		ImGuiID dock_main_id = dockspace_id;
-		ImGuiID dock_id_left;
-		ImGuiID dock_id_right;
-		ImGuiID dock_id_bottom;
-
-		// 4. Split nodes
-		dock_id_left = ImGui::DockBuilderSplitNode(dock_main_id, ImGuiDir_Left, 0.20f, nullptr, &dock_main_id);
-		dock_id_right = ImGui::DockBuilderSplitNode(dock_main_id, ImGuiDir_Right, 0.25f, nullptr, &dock_main_id);
-		dock_id_bottom = ImGui::DockBuilderSplitNode(dock_main_id, ImGuiDir_Down, 0.25f, nullptr, &dock_main_id);
-
-		// 5. Dock windows
-		ImGui::DockBuilderDockWindow("Environment Settings", dock_id_left);
-		ImGui::DockBuilderDockWindow("ECS", dock_id_left);
-
-		ImGui::DockBuilderDockWindow("Network Clients Control Panel", dock_id_right);
-		ImGui::DockBuilderDockWindow("Network Server Control Panel", dock_id_bottom);
-
-		// DO NOT dock "Viewport" or "GizmoOverlay" to dock_main_id if you want the 
-		// raw OpenGL context background visible in the center! 
-		// Leave dock_main_id un-docked so the central node stays completely empty & clear.
-
-		// 6. Finalize layout structure
-		ImGui::DockBuilderFinish(dockspace_id);
-	}
 }

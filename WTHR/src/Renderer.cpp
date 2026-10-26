@@ -68,7 +68,7 @@ void Renderer::RenderScene(Scene& scene, Shader& shader)
 	glm::mat4 projection = glm::perspective(
 		glm::radians(45.f),
 		static_cast<float>(width) / static_cast<float>(height),
-		0.1f, 100.f
+		0.1f, 1000.f
 	);
 
 	// 1. Bind Shader and Upload Global Uniforms
@@ -78,7 +78,7 @@ void Renderer::RenderScene(Scene& scene, Shader& shader)
 	shader.setVec3("viewPos", camera.Position); // Matches uniform vec3 viewPos
 
 	// 2. Upload Directional Light Uniforms (Matches struct Light dirLight)
-	shader.setVec3("dirLight.direction",this->m_SunDirection);
+	shader.setVec3("dirLight.direction", this->m_SunDirection);
 	shader.setVec3("dirLight.ambient", this->m_SunAmbient);
 	shader.setVec3("dirLight.diffuse", this->m_SunDiffuse);
 	shader.setVec3("dirLight.specular", this->m_SunSpecular);
@@ -165,11 +165,19 @@ void Renderer::RenderScene(Scene& scene, Shader& shader)
 	shader.setBool("useLighting", true);
 	shader.setFloat("materialShininess", 32.0f);
 
-	registry.view<ModelComponent, Transform>().each([&](auto entity, auto& modelComp, auto& transform) {
+	registry.view<ModelComponent, Transform>().each([&](auto entity, ModelComponent& modelComp, Transform& transform) {
 		if (!modelComp.model || !modelComp.model->IsLoaded()) return;
 
 		shader.setMat4("model", BuildModelMatrix(transform));
-		modelComp.model->Draw(shader);
+		if (modelComp.meshIndex == -1)
+		{
+			modelComp.model->Draw(shader);
+		}
+		else
+		{
+			modelComp.model->DrawSubMesh(modelComp.meshIndex,shader);
+		}
+
 		});
 
 	// ==========================================

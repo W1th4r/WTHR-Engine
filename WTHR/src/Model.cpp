@@ -3,6 +3,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.hpp>
 #include <filesystem>
+#include <AssetCompiler.hpp>
 
 // ---------------- Constructors & Assignment Operators ----------------
 Model::Model() : gammaCorrection(false) {}
@@ -41,66 +42,111 @@ void Model::Draw(Shader& shader)
 	for (auto& mesh : meshes)
 		mesh.Draw(shader);
 }
+void Model::DrawSubMesh(size_t meshIndex, Shader& shader)
+{
+	// Safety check to prevent out-of-bounds crashes
+	if (meshIndex >= meshes.size())
+	{
+		spdlog::error("Model: Invalid sub-mesh index {}! Model only has {} meshes.", meshIndex, meshes.size());
+		return;
+	}
+
+	// Pass the active shader to the specific mesh and draw it
+	meshes[meshIndex].Draw(shader);
+}
 
 static std::vector<Texture> fallbackVector;
-
 bool Model::LoadWTHR(const std::string& path) {
 	std::ifstream inFile(path, std::ios::binary);
-	if (!inFile) return false;
+	if (!inFile.is_open()) {
+		spdlog::error("ModelLoader: Failed to open .WTHR file: '{}'", path);
+		return false;
+	}
 
-	// 1. How many meshes are in this file?
+	std::filesystem::path modelFilePath(path);
+	std::string modelFolder = modelFilePath.parent_path().string();
+
 	uint32_t meshCount = 0;
-	inFile.read((char*)&meshCount, sizeof(uint32_t));
-
-	std::vector<Texture> fallbackVector;
-	Texture* fallbackTex = new Texture;
-
-	fallbackTex->id = fallbackTex->LoadDefaultTexture();
-	fallbackTex->type = "texture_diffuse1"; // <--- THIS is what the shader looks for
-	fallbackTex->path = "internal_fallback_pink";
-
-	fallbackTex->LoadFromFile("diffuse.jpg", "texture_diffuse1");
-	fallbackVector.push_back(*fallbackTex);
+	inFile.read(reinterpret_cast<char*>(&meshCount), sizeof(uint32_t));
 
 	for (uint32_t i = 0; i < meshCount; i++) {
-		uint32_t vCount, iCount;
-		inFile.read((char*)&vCount, sizeof(uint32_t));
-		inFile.read((char*)&iCount, sizeof(uint32_t));
+		uint32_t vCount = 0, iCount = 0, texStrLen = 0;
+		inFile.read(reinterpret_cast<char*>(&vCount), sizeof(uint32_t));
+		inFile.read(reinterpret_cast<char*>(&iCount), sizeof(uint32_t));
+		inFile.read(reinterpret_cast<char*>(&texStrLen), sizeof(uint32_t));
 
 		std::vector<Vertex> vertices(vCount);
-
 		std::vector<unsigned int> indices(iCount);
 
-		inFile.read((char*)&vertices[0], vCount * sizeof(Vertex));
-		inFile.read((char*)&indices[0], iCount * sizeof(unsigned int));
+		inFile.read(reinterpret_cast<char*>(vertices.data()), vCount * sizeof(Vertex));
+		inFile.read(reinterpret_cast<char*>(indices.data()), iCount * sizeof(unsigned int));
 
-		// 1. Create a temporary vector for THIS specific mesh
-		// 3. Move everything into the Mesh
-		// This matches your Mesh(vector, vector, vector) constructor
-		// Remove std::move from fallbackVector
-// This forces a COPY for every mesh, keeping the original fallbackVector alive
-		meshes.emplace_back(std::move(vertices), std::move(indices), fallbackVector);
+		std::string texFileName = "";
+		if (texStrLen > 0) {
+			texFileName.resize(texStrLen);
+			inFile.read(&texFileName[0], texStrLen);
+		}
+
+		// Load the specific texture assigned to THIS sub-mesh
+		std::vector<Texture> meshTextures;
+		if (!texFileName.empty()) {
+			std::string fullTexPath = (std::filesystem::path(modelFolder) / texFileName).string();
+
+			Texture tex;
+			tex.type = "texture_diffuse1";
+			tex.path = fullTexPath;
+
+			if (tex.LoadFromFile(fullTexPath.c_str(), tex.type.c_str())) {
+				meshTextures.push_back(tex);
+			}
+		}
+
+		// Fallback to pink if material had no diffuse map or failed to load
+		if (meshTextures.empty()) {
+			Texture fallbackTex;
+			fallbackTex.id = fallbackTex.LoadDefaultTexture();
+			fallbackTex.type = "texture_diffuse1";
+			fallbackTex.path = "internal_fallback_pink";
+			meshTextures.push_back(fallbackTex);
+		}
+
+		// Emplace sub-mesh with its OWN unique texture list!
+		meshes.emplace_back(std::move(vertices), std::move(indices), std::move(meshTextures));
 	}
 
 	inFile.close();
+	spdlog::info("ModelLoader: Successfully loaded multi-material model '{}'", path);
 	return true;
 }
-
-// ---------------- Private Methods ----------------
-void Model::loadModel(const std::string& path)
+bool Model::cookedExists(std::string& pathh)
 {
+	std::filesystem::path path(pathh);
+	std::filesystem::path cookedPath = path;
+	cookedPath.replace_extension(".WTHR");
+
+	if (std::filesystem::exists(cookedPath))
+	{
+		pathh = cookedPath.string(); 
+		return true;
+	}
+	return false; 
+}
+// ---------------- Private Methods ----------------
+void Model::loadModel(const std::string& pathh)
+{
+	std::string path = pathh;
 	std::filesystem::path filePath(path);
 
 	// 1. Check if we have a pre-cooked binary file
-	if (filePath.extension() == ".WTHR")
+	if (filePath.extension() == ".WTHR" || cookedExists(path))
 	{
-		std::cout << "Loading optimized binary: " << filePath.filename() << std::endl;
+		std::cout << "Loading optimized binary: " << std::filesystem::path(path).filename() << std::endl;
 		if (LoadWTHR(path)) {
+			directory = pathh;
 			return; // Success! Skip Assimp entirely.
 		}
 		std::cout << "Binary load failed, falling back to Assimp..." << std::endl;
 	}
-
 	// 2. Fallback: Load via Assimp (The "Slow" Way)
 	Assimp::Importer importer;
 	const aiScene* scene = importer.ReadFile(

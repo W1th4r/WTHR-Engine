@@ -26,22 +26,53 @@ class WindowManager;
 class ScriptEditor;
 class NetworkManager;
 class AudioManager;
+#pragma once
 
-class FileDialog
-{
+#include <filesystem>
+#include <string>
+#include <vector>
+
+class FileDialog {
 public:
-	static std::filesystem::path OpenFile();
-	static std::filesystem::path OpenFolder();
-};
+	static struct FileFilter {
+		std::wstring name; // e.g. L"Text Files (*.txt)"
+		std::wstring spec; // e.g. L"*.txt"
+	}m_File;
 
+	static std::filesystem::path OpenFile(
+		const std::string& title = "Open File",
+		const std::vector<FileFilter>& filters = { { L"All Files (*.*)", L"*.*" } }
+	);
+
+	static std::filesystem::path OpenFolder(
+		const std::string& title = "Select Folder"
+	);
+
+	static std::filesystem::path SaveFile(
+		const std::string& title = "Save File",
+		const std::string& defaultExtension = "json",
+		const std::vector<FileFilter>& filters = { { L"All Files (*.*)", L"*.*" } }
+	);
+};
+struct PanelStates
+{
+	bool showRenderEcs = true;
+	bool showRenderInspectors = true;
+	bool showRenderScripts = false;
+	bool showRenderObjectInspector = true;
+	bool showDrawMenuBar = false;
+	bool showDrawNetworkServerPanel = false;
+	bool showDrawNetworkClientsPanel = false;
+	bool showDrawAudioComponentInspector = false;
+};
 
 class AppUI {
 public:
-	AppUI(std::vector<std::unique_ptr<NetworkManager>>& net) : m_NetworkManager(net){}
+	AppUI(std::vector<std::unique_ptr<NetworkManager>>& net) : m_NetworkManager(net) {}
 	void Initialize(Scene& p_ActiveScene, Renderer& p_Renderer, WindowManager& p_WindowManagar, std::vector<std::unique_ptr<NetworkManager>>& p_NetworkManager);
 
 	// This is where your 70% of code goes!
-	void Update();
+	void Update(float);
 	void Render();
 	void Shutdown();
 
@@ -57,11 +88,12 @@ private:
 	void DrawAudioComponentInspector(AudioComponent& audio);
 	Scene* m_ActiveScene;
 	Renderer* m_Renderer;
-	InputManager* m_Input; 
+	InputManager* m_Input;
 	WindowManager* m_WindowManager;
 	Editor m_Editor;
 	ScriptEditor m_Scripts;
 	AudioManager* m_AudioManger;
 
+	PanelStates m_States;
 	std::vector<std::unique_ptr<NetworkManager>>& m_NetworkManager;
 };

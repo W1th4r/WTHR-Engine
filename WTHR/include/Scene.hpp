@@ -12,6 +12,7 @@
 #include <entt/entity/storage.hpp>
 #include <entt/entity/registry.hpp>
 #include <asio.hpp>
+#include <AssetCompiler.hpp>
 
 enum class CameraType {
 	Player,
@@ -160,6 +161,33 @@ public:
 	// -------------------------
 	// Helper to create a model (async)
 	// -------------------------
+	void CreateModelsFromPack(std::filesystem::path& filePath, int index)
+	{
+		std::vector<std::shared_ptr<Model>> sharedModels = m_Compiler.UnpackWTHRToModelPack(filePath.string());
+
+		if (index >= sharedModels.size())
+		{
+			spdlog::warn("Index out of bounds");
+			return;
+		};
+		if (sharedModels.size() <= 2) return; // Guard clause
+
+		auto entity = m_Registry.create();
+
+		// Add Transform component
+		m_Registry.emplace<Transform>(entity, glm::vec3(0.f));
+
+		// Create ThreadSafeModel wrapper
+		auto modelWrapper = std::make_shared<ThreadSafeModel>();
+
+		// Pass the unpacked model (shared_ptr) directly into the wrapper
+		modelWrapper->SetModel(sharedModels[index]);
+
+		// Attach to ECS registry
+		m_Registry.emplace<ModelComponent>(entity, modelWrapper);
+	}
+
+
 	entt::entity CreateModel(const std::string& path, const glm::vec3& position = glm::vec3(0.f))
 	{
 		auto entity = m_Registry.create();
@@ -177,9 +205,34 @@ public:
 		modelWrapper->Reset();
 
 		// Queue asynchronous GPU load
+		{
+			std::filesystem::path fpath(path);
+			std::filesystem::path cookedPath = fpath;
+			cookedPath.replace_extension(".WTHR");
+
+			if (!std::filesystem::exists(cookedPath))
+			{
+				m_Compiler.CookModel(path, cookedPath.string());
+			}
+		}
 		m_Worker->AsyncLoadModel(modelWrapper, path);
+		/*// 1. Surface-level check/compile (Fast path if already cooked)
+	std::filesystem::path compiledPath = AssetCompiler::EnsureCompiled(path);
 
+	// 2. Create the lightweight model handle/component
+	ModelHandle handle = m_ModelRegistry.CreateEmpty();
 
+	// 3. Send job off to worker to read binary .WTHR into GPU memory
+	m_GLContextWorker->EnqueueJob([handle, compiledPath]() {
+		// Load .WTHR binary directly into VBO/VAO
+		GpuMeshData data = LoadWTHRBinary(compiledPath);
+
+		// Atomically assign loaded mesh data to the model component
+		handle->SetGpuData(data);
+	});
+
+	return handle;
+	*/
 		return entity;
 	}
 
@@ -248,5 +301,6 @@ private:
 	std::unordered_map<std::string, Texture> m_Textures; // path or name → texture data
 	entt::registry m_Registry;
 	Camera m_Camera;
+	AssetCompiler m_Compiler;
 	CameraType m_CameraType = CameraType::Editor;
 };

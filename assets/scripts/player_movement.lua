@@ -1,4 +1,4 @@
-function player_controller_onInit(entity)
+function player_movement_onInit(entity)
     print("Player controller initialized for entity: " .. entity)
     local transform = getTransform(entity)
     if transform then
@@ -11,7 +11,7 @@ end
 -- Define movement speed (units per second)
 local speed = 0.5
 
-function player_controller_onUpdate(entity, dt)
+function player_movement_onUpdate(entity, dt)
     local transform = getTransform(entity)
 
     if transform then
@@ -43,6 +43,6 @@ function player_controller_onUpdate(entity, dt)
     end
 end
 
-function player_controller_onDestroy(entity)
+function player_movement_onDestroy(entity)
     print("Player controller destroyed for entity: " .. entity)
 end

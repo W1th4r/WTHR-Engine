@@ -256,59 +256,36 @@ void Script::update(float dt) {
 		}
 	}
 }
-
 void Script::bindTransforms(entt::registry& registry) {
-	// 1️⃣ Expose glm::vec3 to Lua
-
-  //  lua = sol::state();
-  //  lua.open_libraries(sol::lib::base); // Re-open standard libs if needed
-	//TODO Try if scripts don't work and bug when doind bindTransforms
-
-
-
 	lua.new_usertype<glm::vec3>("Vec3",
 		sol::constructors<glm::vec3(), glm::vec3(float, float, float)>(),
 		"x", &glm::vec3::x,
 		"y", &glm::vec3::y,
 		"z", &glm::vec3::z
-	);;
+	);
 
-	// 2️⃣ Expose Transform type
 	lua.new_usertype<Transform>("Transform",
 		"position", &Transform::position,
 		"rotation", &Transform::rotation,
 		"scale", &Transform::scale
 	);
 
-	// 3️⃣ Helper function to get Transform from entity
-	lua["getTransform"] = [&](uint32_t entityID) -> Transform* {
+	lua["setTransform"] = [&registry, this](uint32_t entityID, const Transform& newTransform) {
 		entt::entity e = static_cast<entt::entity>(entityID);
-		if (registry.valid(e) && registry.all_of<Transform>(e))
-			return &registry.get<Transform>(e);
-		return nullptr;
+		if (registry.valid(e) && registry.all_of<Transform>(e)) {
+			registry.get<Transform>(e) = newTransform;
+		}
 		};
 
-	// 4️⃣ Helper function to get all entities with Transform
-	lua["getEntitiesWithTransform"] = [&registry, this]() {
-		sol::table t = lua.create_table();
-		auto view = registry.view<Transform>();
-		int i = 1;
-		for (auto e : view) {
-			t[i++] = static_cast<uint32_t>(e);
-		}
-		return t;
-		};
 	lua["getTransform"] = [&registry, this](uint32_t entityID) -> Transform* {
 		entt::entity e = static_cast<entt::entity>(entityID);
 		if (registry.valid(e) && registry.all_of<Transform>(e)) {
-			// Track that Lua now has access to this specific entity
 			m_BoundEntities.insert(entityID);
 			return &registry.get<Transform>(e);
 		}
 		return nullptr;
 		};
 
-	// 4️⃣ Helper function to get all entities with Transform
 	lua["getEntitiesWithTransform"] = [&registry, this]() {
 		sol::table t = lua.create_table();
 		auto view = registry.view<Transform>();
@@ -316,18 +293,19 @@ void Script::bindTransforms(entt::registry& registry) {
 		for (auto e : view) {
 			uint32_t id = static_cast<uint32_t>(e);
 			t[i++] = id;
-
-			// Track that these were exposed to Lua via the view array
 			m_BoundEntities.insert(id);
 		}
 		return t;
 		};
 }
-
 // Assuming this is inside your Editor or Script class where the registry is accessible
 std::vector<std::string> Script::getTransformDebugList(entt::registry& registry) {
 	std::vector<std::string> debugList;
-
+	if (ImGui::Button("Unbind all"))
+	{
+		m_BoundEntities.clear();
+		m_BoundEntities.clear();
+	}
 	for (uint32_t entityID : m_BoundEntities) {
 		entt::entity e = static_cast<entt::entity>(entityID);
 

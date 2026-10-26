@@ -143,7 +143,6 @@ void Application::Run()
 	ImGui::GetIO().IniFilename = nullptr;
 
 	auto ptrShdr = std::make_shared<Shader>("shaders/default.vert", "shaders/default.frag");
-	//m_Compiler.CookModel(std::string(),std::string("cooked"));
 	while (m_WindowManager.isOpen())
 	{
 		auto currentFrame = std::chrono::high_resolution_clock::now();
@@ -191,7 +190,7 @@ void Application::Run()
 		InputManager::Update();
 		m_WindowManager.BeginFrame();
 
-		m_UI.Update();
+		m_UI.Update(deltaTime);
 
 
 		//m_UI.Render();

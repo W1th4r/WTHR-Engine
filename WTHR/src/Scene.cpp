@@ -11,15 +11,30 @@ using json = nlohmann::json;
 void Scene::Save(const std::filesystem::path& filepath)
 {
 	json sceneJson;
+	sceneJson["Models"] = json::array(); // Ensure "Models" is an explicit JSON array
 
-
-	json modelsJson;
-	m_Registry.view<ModelComponent>().each([&](entt::entity entity, ModelComponent& model)
+	m_Registry.view<ModelComponent, Transform>().each([&](entt::entity entity, ModelComponent& modelComp, Transform& transform)
 		{
-			std::string name = std::to_string((uint32_t)entity);
-			modelsJson[name] = model.model->getName();
+			json entityJson;
+
+			// Save Entity ID / Handle
+			entityJson["id"] = static_cast<uint32_t>(entity);
+
+			// Save Model Asset Name
+			if (modelComp.model) {
+				entityJson["modelName"] = modelComp.model->getName();
+			}
+
+			// Save Transform
+			entityJson["transform"] = {
+				{"position", {transform.position.x, transform.position.y, transform.position.z}},
+				{"rotation", {transform.rotation.x, transform.rotation.y, transform.rotation.z}},
+				{"scale",    {transform.scale.x,    transform.scale.y,    transform.scale.z}}
+			};
+
+			// Push this specific entity object into the scene array
+			sceneJson["Models"].push_back(entityJson);
 		});
-	sceneJson["Models"].push_back(modelsJson);
 
 
 
@@ -264,19 +279,37 @@ void Scene::Load(const std::filesystem::path& filepath)
 
 
 
-
 	if (sceneJson.contains("Models") && sceneJson["Models"].is_array())
 	{
-		const auto& modelsArray = sceneJson["Models"];
-
-		for (const auto& objGroup : modelsArray)
+		for (const auto& entityJson : sceneJson["Models"])
 		{
-			if (!objGroup.is_object()) continue;
+			if (!entityJson.is_object()) continue;
 
-			for (auto it = objGroup.begin(); it != objGroup.end(); ++it)
+			// 1. Get the model path / name
+			std::string modelPath = entityJson.value("modelName", "");
+			if (modelPath.empty()) continue;
+
+			// 2. Read the saved transform coordinates
+			glm::vec3 pos(0.0f), rot(0.0f), scale(1.0f);
+
+			if (entityJson.contains("transform"))
 			{
-				std::string modelPath = it.value().get<std::string>();
-				CreateModel(modelPath);  // example
+				const auto& t = entityJson["transform"];
+				pos = glm::vec3(t["position"][0], t["position"][1], t["position"][2]);
+				rot = glm::vec3(t["rotation"][0], t["rotation"][1], t["rotation"][2]);
+				scale = glm::vec3(t["scale"][0], t["scale"][1], t["scale"][2]);
+			}
+
+			// 3. Create the model entity and apply transform
+			// (If your CreateModel returns the entt::entity handle)
+			entt::entity newEntity = CreateModel(modelPath);
+
+			if (m_Registry.valid(newEntity) && m_Registry.all_of<Transform>(newEntity))
+			{
+				auto& trans = m_Registry.get<Transform>(newEntity);
+				trans.position = pos;
+				trans.rotation = rot;
+				trans.scale = scale;
 			}
 		}
 	}

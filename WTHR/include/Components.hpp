@@ -61,7 +61,18 @@ public:
 		model = std::move(newModel);
 		isLoaded = (model != nullptr);
 	}
-
+	void SetModel(std::shared_ptr<Model> newModel) {
+		std::lock_guard<std::mutex> lock(modelMutex);
+		model = std::move(newModel); // Moves pointer reference without deep-copying GPU buffers
+		isLoaded = (model != nullptr);
+	}
+	void DrawSubMesh(size_t meshIndex,Shader& shader)
+	{
+		if (model.get())
+		{
+			model.get()->DrawSubMesh(meshIndex, shader);
+		}
+	}
 	bool Draw(Shader& shader) {
 		std::lock_guard<std::mutex> lock(modelMutex);
 		if (model && isLoaded) {
@@ -74,11 +85,16 @@ public:
 	bool IsLoaded() const {
 		return isLoaded;
 	}
-
 	void Reset() {
 		std::lock_guard<std::mutex> lock(modelMutex);
 		model.reset();
+		model = nullptr;
 		isLoaded = false;
+	}
+	void Reload()
+	{
+		
+
 	}
 	// Pass the shader in! Don't compile it inside the loop.
 	void GenerateThumbnail() 
@@ -138,7 +154,7 @@ public:
 	int m_FileSize;
 	unsigned int GetThumbnail() { return m_Thumbnail.id; }
 private:
-	std::unique_ptr<Model> model;
+	std::shared_ptr<Model> model;
 	std::mutex modelMutex;
 	std::atomic<bool> isLoaded;
 	Texture m_Thumbnail;
@@ -147,7 +163,8 @@ private:
 
 struct ModelComponent 
 {
-	std::shared_ptr<ThreadSafeModel> model;
+	std::shared_ptr<ThreadSafeModel> model = nullptr;
+	int meshIndex = -1;
 };
 struct PlayerController 
 {

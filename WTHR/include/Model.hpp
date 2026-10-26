@@ -17,15 +17,16 @@ public:
 	Model& operator=(const Model& other);
 	Model(Model&& other) noexcept;
 	Model& operator=(Model&& other) noexcept;
-
+	bool cookedExists(std::string&);
 	Model(const std::string& path, bool gamma = false);
 
 	bool LoadWTHR(const std::string&);
 	void Draw(Shader& shader);
+	void DrawSubMesh(size_t meshIndex, Shader& shader);
 	std::string getDirectory() { return directory; }
+	std::vector<Mesh> meshes;
 private:
 	std::vector<Texture> textures_loaded;
-	std::vector<Mesh> meshes;
 	std::string directory;
 	bool gammaCorrection;
 
