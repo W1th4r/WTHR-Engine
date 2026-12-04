@@ -4,6 +4,7 @@
 #include <stb_image.hpp>
 #include <filesystem>
 #include <AssetCompiler.hpp>
+#include <Components.hpp>
 
 // ---------------- Constructors & Assignment Operators ----------------
 Model::Model() : gammaCorrection(false) {}
@@ -86,20 +87,18 @@ bool Model::LoadWTHR(const std::string& path) {
 			texFileName.resize(texStrLen);
 			inFile.read(&texFileName[0], texStrLen);
 		}
-
+		static int loads = 0; static std::unordered_set<std::string> unique;
+		// inside the loop, before LoadFromFile:
+		// after the loop:
 		// Load the specific texture assigned to THIS sub-mesh
 		std::vector<Texture> meshTextures;
 		if (!texFileName.empty()) {
-			std::string fullTexPath = (std::filesystem::path(modelFolder) / texFileName).string();
-
-			Texture tex;
-			tex.type = "texture_diffuse1";
-			tex.path = fullTexPath;
-
-			if (tex.LoadFromFile(fullTexPath.c_str(), tex.type.c_str())) {
-				meshTextures.push_back(tex);
-			}
+			auto full = (std::filesystem::path(modelFolder) / texFileName).string();
+			if (const Texture* t = TextureCache::Get(full, "texture_diffuse1"))
+				meshTextures.push_back(*t);
 		}
+		if (meshTextures.empty())
+			meshTextures.push_back(TextureCache::Fallback());
 
 		// Fallback to pink if material had no diffuse map or failed to load
 		if (meshTextures.empty()) {
@@ -126,10 +125,10 @@ bool Model::cookedExists(std::string& pathh)
 
 	if (std::filesystem::exists(cookedPath))
 	{
-		pathh = cookedPath.string(); 
+		pathh = cookedPath.string();
 		return true;
 	}
-	return false; 
+	return false;
 }
 // ---------------- Private Methods ----------------
 void Model::loadModel(const std::string& pathh)

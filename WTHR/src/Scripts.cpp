@@ -298,13 +298,15 @@ void Script::bindTransforms(entt::registry& registry) {
 		return t;
 		};
 }
+
+
 // Assuming this is inside your Editor or Script class where the registry is accessible
 std::vector<std::string> Script::getTransformDebugList(entt::registry& registry) {
 	std::vector<std::string> debugList;
 	if (ImGui::Button("Unbind all"))
 	{
 		m_BoundEntities.clear();
-		m_BoundEntities.clear();
+		objectScripts.clear();
 	}
 	for (uint32_t entityID : m_BoundEntities) {
 		entt::entity e = static_cast<entt::entity>(entityID);

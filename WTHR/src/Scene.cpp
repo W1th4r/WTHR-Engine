@@ -5,9 +5,251 @@
 #include <filesystem>
 #include <entt/entt.hpp>
 #include "Components.hpp" // Transform, MeshComponent, etc.
+#include <iostream>
+#include <spdlog/spdlog.h>
+#include <PhysicsWorld.hpp>
+#include "PrimitiveShape.hpp"
+#include "Model.hpp"
+#include <GLContextWorker.hpp>
+#include <memory>
+#include <sol/sol.hpp>
+#include <AssetCompiler.hpp>
+
+
+// Add new snapshot-able component types HERE only
+
+
+// ---- Snapshot helpers (file-local) ----
+namespace {
+	using SnapshotComponents = entt::type_list<
+		Transform, MeshComponent, ModelComponent,
+		Color, Bullet, PlayerController, Camera, RigidBody, Collider
+	>;
+
+	template<typename T>
+	void CopyPool(const entt::registry& src, entt::registry& dst)
+	{
+		const auto* pool = src.storage<T>();
+		if (!pool) return;
+
+		if constexpr (std::is_empty_v<T>) {
+			for (auto entity : *pool)
+				dst.emplace_or_replace<T>(entity);
+		}
+		else {
+			for (auto [entity, component] : pool->each()) {
+				if constexpr (std::is_same_v<T, MeshComponent>) {
+					if (!component.mesh) continue;
+				}
+				dst.emplace_or_replace<T>(entity, component);
+			}
+		}
+	}
+
+	template<typename... T>
+	void CopyAll(entt::type_list<T...>, const entt::registry& src, entt::registry& dst)
+	{
+		(CopyPool<T>(src, dst), ...);
+	}
+
+	void CopyEntities(const entt::registry& src, entt::registry& dst)
+	{
+		if (const auto* entities = src.storage<entt::entity>()) {
+			for (auto entity : *entities)
+				if (src.valid(entity)) dst.create(entity);
+		}
+	}
+
+} // namespace
+
+
+Scene::Scene()
+{
+	spdlog::set_level(spdlog::level::debug);
+	spdlog::set_pattern("[%H:%M:%S.%e] [%^%l%$] %v");
+}
+
+Scene::~Scene()
+{
+	delete m_Worker;
+	m_Worker = nullptr;
+}
+
+void Scene::SetWorker(GLFWwindow* window)
+{
+	delete m_Worker; // safe if already set or null
+	m_Worker = new GLContextWorker(window);
+}
+
+void Scene::print_transform(const Transform& t)
+{
+	std::cout << "Position: (" << t.position.x << ", " << t.position.y << ", " << t.position.z << ")\n";
+	std::cout << "Rotation: (" << t.rotation.x << ", " << t.rotation.y << ", " << t.rotation.z << ")\n";
+	std::cout << "Scale:    (" << t.scale.x << ", " << t.scale.y << ", " << t.scale.z << ")\n";
+}
+
+Camera& Scene::GetCamera()
+{
+	switch (m_CameraType)
+	{
+	case CameraType::Player: {
+		Camera* foundCamera = nullptr;
+		m_Registry.view<Camera>().each([&](auto, Camera& camera) {
+			foundCamera = &camera;
+			});
+		if (foundCamera) return *foundCamera;
+		return m_Camera;
+	}
+	case CameraType::Editor:
+	case CameraType::FreeCam:
+	default:
+		return m_Camera; // fixes the missing return on FreeCam
+	}
+}
+
+void Scene::registerLua(sol::state& lua)
+{
+	lua.set_function("CreateBullet", [this](glm::vec3 pos, glm::vec3 dir) {
+		CreateBullet(pos, dir);
+		});
+
+	lua.set_function("getPlayerFacing", [this](entt::entity entity) -> glm::vec3 {
+		if (m_Registry.any_of<Camera>(entity))
+			return m_Registry.get<Camera>(entity).Front;
+		return glm::vec3(0.0f, 0.0f, 1.0f);
+		});
+}
+
+void Scene::CreateCubeGrid(int width, int length, int height, glm::vec3 pos)
+{
+	for (int i = 0; i < width; i++)
+		for (int j = 0; j < length; j++)
+			for (int k = 0; k < height; k++)
+				CreateCube(glm::vec3(i * 1.1f, j * 1.1f, k * 1.1f));
+}
+
+entt::entity Scene::CreatePlayer(const glm::vec3& position)
+{
+	auto entity = m_Registry.create();
+	Transform& trans = m_Registry.emplace<Transform>(entity, position);
+	m_Registry.emplace<PlayerController>(entity, PlayerController());
+	m_Registry.emplace<MeshComponent>(entity, std::make_shared<Shapes::Cube>());
+	Camera& camera = m_Registry.emplace<Camera>(entity, Camera());
+	trans.scale.y *= 2;
+	camera.GetViewMatrix();
+	camera.Front = glm::vec3(0.f);
+	camera.Position = glm::vec3(0.f);
+	return entity;
+}
+
+entt::entity Scene::CreateCube(const glm::vec3& position)
+{
+	auto entity = m_Registry.create();
+	m_Registry.emplace<Transform>(entity, position);
+	auto& mesh = m_Registry.emplace<MeshComponent>(entity, std::make_shared<Shapes::Cube>());
+	auto it = m_Textures.find("stone.png");
+	if (it != m_Textures.end())
+	{
+		mesh.mesh->mesh.textures.push_back(it->second);
+		m_Registry.emplace<Texture>(entity);
+	}
+	return entity;
+}
+
+entt::entity Scene::CreateSphere(const glm::vec3& position)
+{
+	auto entity = m_Registry.create();
+	m_Registry.emplace<Transform>(entity, position);
+	m_Registry.emplace<MeshComponent>(entity, std::make_shared<Shapes::Sphere>(0.5f, 36, 18));
+	return entity;
+}
+
+entt::entity Scene::CreateBullet(glm::vec3 position, glm::vec3 dir)
+{
+	auto entity = m_Registry.create();
+	m_Registry.emplace<Transform>(entity, GetCamera().Position);
+	m_Registry.emplace<Color>(entity, glm::vec4(1.f));
+	m_Registry.emplace<Bullet>(entity, position, dir, 0.1f, true);
+	m_Registry.emplace<MeshComponent>(entity, std::make_shared<Shapes::Sphere>(0.1f, 36, 18));
+	return entity;
+}
+
+std::vector<entt::entity> Scene::CreateModelsFromPack(const std::filesystem::path& source)
+{
+	const auto outDir = source.parent_path() / (source.stem().string() + "_split");
+	auto parts = AssetCompiler::CookModelSplit(source.string(), outDir.string());
+
+	std::vector<entt::entity> result;
+	result.reserve(parts.size());
+	for (auto& part : parts)
+		result.push_back(CreateModel(part.path, part.pivot));  // original layout, centered gizmo
+	return result;
+}
+
+entt::entity Scene::CreateModelFromPack(const std::filesystem::path& source, int index)
+{
+	const auto outDir = source.parent_path() / (source.stem().string() + "_split");
+	auto parts = AssetCompiler::CookModelSplit(source.string(), outDir.string());
+
+	if (index < 0 || static_cast<size_t>(index) >= parts.size()) {
+		spdlog::warn("Pack index {} out of range ({} parts)", index, parts.size());
+		return entt::null;
+	}
+	return CreateModel(parts[index].path, parts[index].pivot);
+}
+entt::entity Scene::CreateTerrain(const TerrainParams& params, const glm::vec3& position)
+{
+	std::vector<Vertex> vertices;
+	std::vector<unsigned> indices;
+	BuildTerrainMesh(params, vertices, indices);
+
+	std::vector<Texture> textures;
+	if (const Texture* t = TextureCache::Get("assets/textures/grass.png", "texture_diffuse1"))
+		textures.push_back(*t);
+	else
+		textures.push_back(TextureCache::Fallback());
+
+	auto model = std::make_shared<Model>();
+	model->meshes.emplace_back(std::move(vertices), std::move(indices), std::move(textures));
+
+	auto wrapper = std::make_shared<ThreadSafeModel>();
+	wrapper->SetModel(model);
+
+	auto entity = m_Registry.create();
+	m_Registry.emplace<Transform>(entity, position);
+	m_Registry.emplace<ModelComponent>(entity, wrapper);
+	return entity;
+}
+
+entt::entity Scene::CreateModel(const std::string& path, const glm::vec3& position)
+{
+	auto entity = m_Registry.create();
+	m_Registry.emplace<Transform>(entity, position);
+
+	auto modelWrapper = std::make_shared<ThreadSafeModel>();
+	m_Registry.emplace<ModelComponent>(entity, modelWrapper);
+	modelWrapper->Reset();
+
+	m_Worker->AsyncLoadModel(modelWrapper, path);
+	return entity;
+}
+
+entt::registry Scene::GetRegistrySnapshot() const
+{
+	entt::registry snapshot;
+	CopyEntities(m_Registry, snapshot);
+	CopyAll(SnapshotComponents{}, m_Registry, snapshot);
+	return snapshot;
+}
+
+void Scene::SetRegistry(const entt::registry& srcReg)
+{
+	m_Registry.clear();
+	CopyEntities(srcReg, m_Registry);
+	CopyAll(SnapshotComponents{}, srcReg, m_Registry);
+}
 
 using json = nlohmann::json;
-
 void Scene::Save(const std::filesystem::path& filepath)
 {
 	json sceneJson;

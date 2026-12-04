@@ -4,6 +4,7 @@
 #include <Callbacks.hpp>
 #include <Scene.hpp>
 
+
 class PhysicsWorld {
 public:
     PhysicsWorld();
@@ -27,7 +28,7 @@ public:
 private:
 
 
-    void detectCollision();
+    void detectCollision(float);
 
     void resolveCollision(RigidBody& bodyA, Collider& colA, Transform& transA, RigidBody& bodyB, Collider& colB, Transform& transB);
 

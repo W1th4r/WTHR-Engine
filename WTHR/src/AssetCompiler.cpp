@@ -185,75 +185,139 @@ bool AssetCompiler::SaveWTHR(const std::string& path, const std::vector<Mesh>& m
     spdlog::info("AssetCompiler: Saved WTHR file to '{}'", path);
     return true;
 }
-std::vector<std::shared_ptr<Model>> AssetCompiler::UnpackWTHRToModelPack(const std::string& wthrPath)
+
+static void CollectMeshes(const aiNode* node, std::vector<unsigned>& out)
 {
-    std::ifstream inFile(wthrPath, std::ios::binary);
-    if (!inFile.is_open()) {
-        spdlog::error("AssetCompiler: Failed to open WTHR file: '{}'", wthrPath);
-        return {};
-    }
+    for (unsigned i = 0; i < node->mNumMeshes; i++) out.push_back(node->mMeshes[i]);
+    for (unsigned i = 0; i < node->mNumChildren; i++) CollectMeshes(node->mChildren[i], out);
+}
 
-    std::filesystem::path modelFilePath(wthrPath);
-    std::string modelFolder = modelFilePath.parent_path().string();
+static bool WriteGroup(const aiScene* scene, const std::vector<unsigned>& meshIds,
+    const std::string& outPath, const std::filesystem::path& srcDir,
+    glm::vec3& outPivot)
+{
 
-    uint32_t meshCount = 0;
-    inFile.read(reinterpret_cast<char*>(&meshCount), sizeof(uint32_t));
-
-    std::vector<std::shared_ptr<Model>> unpackedModels;
-    unpackedModels.reserve(meshCount);
-
-    for (uint32_t i = 0; i < meshCount; i++) {
-        uint32_t vCount = 0, iCount = 0, texStrLen = 0;
-        inFile.read(reinterpret_cast<char*>(&vCount), sizeof(uint32_t));
-        inFile.read(reinterpret_cast<char*>(&iCount), sizeof(uint32_t));
-        inFile.read(reinterpret_cast<char*>(&texStrLen), sizeof(uint32_t));
-
-        std::vector<Vertex> vertices(vCount);
-        std::vector<unsigned int> indices(iCount);
-
-        inFile.read(reinterpret_cast<char*>(vertices.data()), vCount * sizeof(Vertex));
-        inFile.read(reinterpret_cast<char*>(indices.data()), iCount * sizeof(unsigned int));
-
-        std::string texFileName = "";
-        if (texStrLen > 0) {
-            texFileName.resize(texStrLen);
-            inFile.read(&texFileName[0], texStrLen);
+    glm::vec3 mn(FLT_MAX), mx(-FLT_MAX);
+    for (unsigned id : meshIds) {
+        const aiMesh* m = scene->mMeshes[id];
+        for (unsigned v = 0; v < m->mNumVertices; v++) {
+            glm::vec3 p(m->mVertices[v].x, m->mVertices[v].y, m->mVertices[v].z);
+            mn = glm::min(mn, p);
+            mx = glm::max(mx, p);
         }
+    }
+    outPivot = (mn + mx) * 0.5f;   // gizmo in the middle of the tree
+    // base-of-trunk pivot instead:
+    // outPivot = glm::vec3((mn.x + mx.x) * 0.5f, mn.y, (mn.z + mx.z) * 0.5f);
 
-        // Load texture for this specific mesh
-        std::vector<Texture> meshTextures;
-        if (!texFileName.empty()) {
-            std::string fullTexPath = (std::filesystem::path(modelFolder) / texFileName).string();
-            Texture tex;
-            tex.type = "texture_diffuse1";
-            tex.path = fullTexPath;
-            if (tex.LoadFromFile(fullTexPath.c_str(), tex.type.c_str())) {
-                meshTextures.push_back(tex);
+    std::ofstream out(outPath, std::ios::binary);
+    if (!out) return false;
+
+    uint32_t meshCount = static_cast<uint32_t>(meshIds.size());
+    out.write(reinterpret_cast<const char*>(&meshCount), sizeof(uint32_t));
+
+    for (unsigned id : meshIds) {
+        const aiMesh* mesh = scene->mMeshes[id];
+
+        std::vector<Vertex> vertices(mesh->mNumVertices);
+        for (unsigned i = 0; i < mesh->mNumVertices; i++) {
+            Vertex& v = vertices[i];
+            v.Position = glm::vec3(mesh->mVertices[i].x, mesh->mVertices[i].y, mesh->mVertices[i].z) - outPivot;
+            v.Normal = mesh->HasNormals() ? glm::vec3(mesh->mNormals[i].x, mesh->mNormals[i].y, mesh->mNormals[i].z) : glm::vec3(0.f);
+            v.TexCoords = mesh->mTextureCoords[0] ? glm::vec2(mesh->mTextureCoords[0][i].x, mesh->mTextureCoords[0][i].y) : glm::vec2(0.f);
+            if (mesh->HasTangentsAndBitangents()) {
+                v.Tangent = glm::vec3(mesh->mTangents[i].x, mesh->mTangents[i].y, mesh->mTangents[i].z);
+                v.Bitangent = glm::vec3(mesh->mBitangents[i].x, mesh->mBitangents[i].y, mesh->mBitangents[i].z);
             }
         }
 
-        // Fallback texture check if no diffuse texture was loaded
-        if (meshTextures.empty()) {
-            Texture fallbackTex;
-            fallbackTex.id = fallbackTex.LoadDefaultTexture();
-            fallbackTex.type = "texture_diffuse1";
-            fallbackTex.path = "internal_fallback_pink";
-            meshTextures.push_back(fallbackTex);
+        std::vector<unsigned> indices;
+        indices.reserve(mesh->mNumFaces * 3);
+        for (unsigned f = 0; f < mesh->mNumFaces; f++)
+            for (unsigned j = 0; j < mesh->mFaces[f].mNumIndices; j++)
+                indices.push_back(mesh->mFaces[f].mIndices[j]);
+
+        std::string tex;
+        if (mesh->mMaterialIndex < scene->mNumMaterials) {
+            aiString p;
+            if (scene->mMaterials[mesh->mMaterialIndex]->GetTexture(aiTextureType_DIFFUSE, 0, &p) == AI_SUCCESS) {
+                std::string raw = p.C_Str();
+                std::replace(raw.begin(), raw.end(), '\\', '/');   // MTL files often use backslashes
+
+                namespace fs = std::filesystem;
+                fs::path texAbs = fs::absolute(srcDir / raw).lexically_normal();
+                fs::path outDir = fs::absolute(fs::path(outPath).parent_path()).lexically_normal();
+                tex = texAbs.lexically_relative(outDir).generic_string();   // e.g. "../trees/leaf.png"
+                if (tex.empty()) tex = texAbs.string();                      // different drive: store absolute
+            }
         }
 
-        // --- Create single-mesh Model ---
-        auto standaloneModel = std::make_shared<Model>();
+        uint32_t vc = static_cast<uint32_t>(vertices.size());
+        uint32_t ic = static_cast<uint32_t>(indices.size());
+        uint32_t tl = static_cast<uint32_t>(tex.size());
+        out.write(reinterpret_cast<const char*>(&vc), sizeof(uint32_t));
+        out.write(reinterpret_cast<const char*>(&ic), sizeof(uint32_t));
+        out.write(reinterpret_cast<const char*>(&tl), sizeof(uint32_t));
+        out.write(reinterpret_cast<const char*>(vertices.data()), vc * sizeof(Vertex));
+        out.write(reinterpret_cast<const char*>(indices.data()), ic * sizeof(unsigned));
+        if (tl) out.write(tex.data(), tl);
+    }
+    return static_cast<bool>(out);
+}
 
-        // Option A: Direct vector access (if meshes is public)
-        standaloneModel->meshes.emplace_back(std::move(vertices), std::move(indices), std::move(meshTextures));
+std::vector<CookedPart> AssetCompiler::CookModelSplit(const std::string& inputPath,
+    const std::string& outputDir)
+{
+    Assimp::Importer importer;
+    const aiScene* scene = importer.ReadFile(inputPath,
+        aiProcess_Triangulate | aiProcess_GenSmoothNormals | aiProcess_FlipUVs |
+        aiProcess_CalcTangentSpace | aiProcess_JoinIdenticalVertices);
 
-        // Option B: Using AddMesh helper (if added to Model class)
-        // standaloneModel->AddMesh(Mesh(std::move(vertices), std::move(indices), std::move(meshTextures)));
-
-        unpackedModels.push_back(standaloneModel);
+    if (!scene || (scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE) || !scene->mRootNode) {
+        spdlog::error("AssetCompiler: Failed to parse '{}': {}", inputPath, importer.GetErrorString());
+        return {};
     }
 
-    inFile.close();
-    spdlog::info("AssetCompiler: Unpacked '{}' into {} separate standalone Model objects.", wthrPath, meshCount);
-    return unpackedModels;
+    std::filesystem::create_directories(outputDir);
+
+    // One group per top-level node (OBJ 'o'/'g'); if there are none, the root is the group
+    std::vector<std::pair<std::string, std::vector<unsigned>>> groups;
+    if (scene->mRootNode->mNumChildren == 0) {
+        std::vector<unsigned> ids;
+        CollectMeshes(scene->mRootNode, ids);
+        if (!ids.empty()) groups.push_back({ "part", std::move(ids) });
+    }
+    else {
+        for (unsigned i = 0; i < scene->mRootNode->mNumChildren; i++) {
+            const aiNode* node = scene->mRootNode->mChildren[i];
+            std::vector<unsigned> ids;
+            CollectMeshes(node, ids);
+            if (ids.empty()) continue;
+            groups.push_back({ node->mName.C_Str(), std::move(ids) });
+        }
+    }
+
+    if (groups.size() == 1)
+        spdlog::warn("AssetCompiler: '{}' has a single group, nothing to split.", inputPath);
+
+    std::vector<CookedPart> parts;
+    for (size_t i = 0; i < groups.size(); i++) {
+        std::string name = groups[i].first;
+        for (char& c : name)
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') c = '_';
+
+        // Index prefix keeps names unique and the order stable
+        auto outPath = (std::filesystem::path(outputDir) /
+            ("part" + std::to_string(i) + "_" + name + ".WTHR")).string();
+        const auto srcDir = std::filesystem::path(inputPath).parent_path();
+        glm::vec3 pivot(0.f);
+        if (WriteGroup(scene, groups[i].second, outPath,srcDir, pivot)) {
+            spdlog::info("AssetCompiler: wrote '{}' ({} meshes)", outPath, groups[i].second.size());
+            parts.push_back({ outPath, pivot });
+        }
+        else {
+            spdlog::error("AssetCompiler: failed to write '{}'", outPath);
+        }
+    }
+    return parts;
 }

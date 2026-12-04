@@ -1,9 +1,12 @@
 ﻿
 #include <pch.hpp>
+#include <AssetCompiler.hpp>  // AssetCompiler member (by value)
 
 class ThreadSafeModel; // Forward declaration
 
 class GLContextWorker {
+private:
+	AssetCompiler m_Compiler;
 public:
 	explicit GLContextWorker(GLFWwindow* sharedWindow) {
 		if (!sharedWindow) {
@@ -15,23 +18,37 @@ public:
 
 
 		// Store original hints
-		int originalVisible = 1, originalVersionMajor = 4, originalVersionMinor = 6, originalProfile = GLFW_OPENGL_CORE_PROFILE;
+		int originalVisible = 1, originalVersionMajor = 4, originalVersionMinor = 1, originalProfile = GLFW_OPENGL_CORE_PROFILE;
 		//  glfwGetWindowHint(GLFW_VISIBLE, &originalVisible);
 		//  glfwGetWindowHint(GLFW_CONTEXT_VERSION_MAJOR, &originalVersionMajor);
 		//  glfwGetWindowHint(GLFW_CONTEXT_VERSION_MINOR, &originalVersionMinor);
-		//  glfwGetWindowHint(GLFW_OPENGL_PROFILE, &originalProfile);
+		//  glfwGetWindowHint(GLFW_OPENGL_PROFILE, &originalProfile);\
+
 
 		try {
-			// Set up context creation hints matching the shared window
-			glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-			glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-			glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
-			glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+
+			auto tryCreateworkerWindow = [&](int major, int minor, int profile) -> GLFWwindow*
+				{
+					glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, major);
+					glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, minor);
+					glfwWindowHint(GLFW_OPENGL_PROFILE, profile);
+					return glfwCreateWindow(1, 1, "GPU Worker", nullptr, sharedWindow);
+				};
+			workerWindow = tryCreateworkerWindow(4, 6, GLFW_OPENGL_CORE_PROFILE);
+			if (!workerWindow)
+			{
+				spdlog::warn("OpenGL 4.6 Core unavailable, retrying with OpenGL 4.1 Core...");
+				workerWindow = tryCreateworkerWindow(4, 1, GLFW_OPENGL_CORE_PROFILE);
+			}
+			if (!workerWindow)
+			{
+				spdlog::warn("OpenGL 4.1 Core unavailable, retrying with OpenGL 3.3 Core...");
+				workerWindow = tryCreateworkerWindow(3, 3, GLFW_OPENGL_CORE_PROFILE);
+			}
 #ifdef __APPLE__
 			glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
 #endif
 
-			workerWindow = glfwCreateWindow(1, 1, "GPU Worker", nullptr, sharedWindow);
 			if (!workerWindow) {
 				const char* errorDesc;
 				int errorCode = glfwGetError(&errorDesc);
@@ -130,7 +147,7 @@ public:
 				std::cout << "[GLContextWorker] CPU work completed, queuing GPU upload..." << std::endl;
 
 				// Queue GPU upload on worker thread
-				this->AddJob([modelWrapper, path]() {
+				this->AddJob([modelWrapper, path, this]() {
 					std::cout << "[GLContextWorker] GPU upload starting on thread "
 						<< std::this_thread::get_id() << std::endl;
 
@@ -141,6 +158,14 @@ public:
 
 					try {
 						auto start = std::chrono::steady_clock::now();
+
+						std::filesystem::path cookedPath(path);
+						cookedPath.replace_extension(".WTHR");
+
+						if (!std::filesystem::exists(cookedPath))
+							m_Compiler.CookModel(path, cookedPath.string());
+
+
 						std::unique_ptr<Model> newModel = std::make_unique<Model>(path);
 
 						error = glGetError();

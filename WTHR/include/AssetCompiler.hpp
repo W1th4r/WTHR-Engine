@@ -7,13 +7,17 @@
 #include <memory>
 
 class Model;
+struct CookedPart {
+    std::string path;   // the .WTHR written for this tree
+    glm::vec3   pivot;  // original center in the source file (use as spawn position)
+};
 
 class AssetCompiler {
 public:
     // Main entry point: Takes "tree.obj", produces "tree.wthr"
     bool CookModel(const std::string& inputPath, const std::string& outputPath);
     static std::vector<Texture> FindTexturesHeuristic(const std::string& modelFolder);
-    std::vector<std::shared_ptr<Model>> UnpackWTHRToModelPack(const std::string& wthrPath);
+    static std::vector<CookedPart> CookModelSplit(const std::string& inputPath, const std::string& outputDir);
 
 private:
     // Step 1: Wrap Assimp logic

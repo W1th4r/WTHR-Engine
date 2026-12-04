@@ -10,22 +10,20 @@ double InputManager::m_MouseY = 0.0;
 
 void InputManager::Update()
 {
-    // Safety check: Don't poll if the window hasn't been set yet
     if (!m_Window) return;
 
-    // Update keyboard state safely using the array boundaries
-    for (int key = GLFW_KEY_SPACE; key < m_Keys.size(); ++key)
+    const int maxKey = std::min(static_cast<int>(m_Keys.size()) - 1, GLFW_KEY_LAST);
+    for (int key = GLFW_KEY_SPACE; key <= maxKey; ++key)
     {
         m_Keys[key] = (glfwGetKey(m_Window, key) == GLFW_PRESS);
     }
 
-    // Update mouse button state safely using the array boundaries
-    for (int button = GLFW_MOUSE_BUTTON_1; button < m_MouseButtons.size(); ++button)
+    const int maxButton = std::min(static_cast<int>(m_MouseButtons.size()) - 1, GLFW_MOUSE_BUTTON_LAST);
+    for (int button = GLFW_MOUSE_BUTTON_1; button <= maxButton; ++button)
     {
         m_MouseButtons[button] = (glfwGetMouseButton(m_Window, button) == GLFW_PRESS);
     }
 
-    // Update mouse position
     glfwGetCursorPos(m_Window, &m_MouseX, &m_MouseY);
 }
 

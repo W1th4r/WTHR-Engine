@@ -88,6 +88,7 @@ target_link_libraries(WTHR
         EnTT
         vendor_asio
         miniaudio
+        Physics
 )
 
 # --------------------------

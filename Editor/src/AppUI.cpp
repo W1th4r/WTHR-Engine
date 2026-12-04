@@ -11,11 +11,8 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <filesystem>
-#include "misc/cpp/imgui_stdlib.h" // Path depending on your include directory
+#include "misc/cpp/imgui_stdlib.h" 
 #include <AudioManager.hpp>
-#include <windows.h>
-#include <shobjidl.h>
-#include <filesystem>
 #include <windows.h>
 #include <shobjidl.h>
 
@@ -275,7 +272,7 @@ static void DrawEntity(entt::registry& registry, entt::entity e, Scene& scene)
 		}
 		else if (ImGui::Button("Add Color"))
 		{
-			registry.emplace<Color>(e, glm::vec4(0.f));
+			registry.emplace<Color>(e, glm::vec4(1.f));
 		}
 
 
@@ -539,7 +536,14 @@ void AppUI::Update(float deltaTime)
 		}
 	}
 
-
+	if (glfwGetKey(m_WindowManager->GetWindow(), GLFW_KEY_DELETE) == GLFW_PRESS)
+	{
+		if (registry.valid(ent)) // optional: check if entity is valid
+		{
+			registry.destroy(ent); // deletes the entity and all its components
+			ent = entt::null;     // reset your selected entity if needed
+		}
+	}
 
 	if (glfwGetKey(m_WindowManager->GetWindow(), GLFW_KEY_Q) == GLFW_PRESS)
 	{
@@ -684,8 +688,8 @@ void AppUI::Update(float deltaTime)
 	// Set cursor X to center the button
 	ImGui::SetCursorPosX((windowSize.x - buttonSize.x) * 0.5f);
 	// Position it neatly at the top of the content area (using standard window padding)
-	ImGui::SetCursorPosY(ImGui::GetStyle().WindowPadding.y*3);
-	
+	ImGui::SetCursorPosY(ImGui::GetStyle().WindowPadding.y * 3);
+
 	// Draw button
 	if (ImGui::Button("Play", buttonSize)) {
 		m_Editor.Play();
@@ -1135,12 +1139,16 @@ void AppUI::RenderInspectors()
 	static int index = -1;
 	ImGui::Begin("Models");
 	ImGui::InputInt("Model from pack", &index);
+	if (ImGui::Button("Load terrain"))
+	{
+		m_ActiveScene->CreateTerrain(TerrainParams(), glm::vec3(0));
+	}
 	if (ImGui::Button("Load Pack"))
 	{
 		std::filesystem::path filePath;
-		filePath = std::filesystem::current_path() / "models" / "TreesV2" / "trees9.WTHR";
+		filePath = std::filesystem::current_path() / "models" / "TreesV2" / "trees9.obj";
 		if (!std::filesystem::exists(filePath)) spdlog::error("File path doesn't exist!");
-		m_ActiveScene->CreateModelsFromPack(filePath, index);
+		m_ActiveScene->CreateModelFromPack(filePath, index);
 	}
 	if (ImGui::Button(("Load Model")))
 	{
@@ -1709,12 +1717,20 @@ void AppUI::RenderObjectInspector()
 			ImGui::PopStyleColor();
 
 			// Mass property
-			static float mass = 1.0f;
+			float* mass = nullptr;
+			if (registry.any_of<RigidBody>(m_SelectedEntity))
+			{
+				RigidBody& body = registry.get<RigidBody>(m_SelectedEntity);
+				mass = &body.mass;
+			}
 			ImGui::AlignTextToFramePadding();
 			ImGui::Text("Mass");
 			ImGui::SameLine(120);
 			ImGui::SetNextItemWidth(150);
-			ImGui::DragFloat("##mass", &mass, 0.1f, 0.01f, 1000.0f, "%.2f kg");
+			if (mass == nullptr)
+				ImGui::Text("Mass was a nullpointer");
+			else
+				ImGui::DragFloat("##mass", mass, 0.1f, 0.01f, 1000.0f, "%.2f kg");
 
 			ImGui::Unindent(8);
 			ImGui::Spacing();

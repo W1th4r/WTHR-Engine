@@ -7,6 +7,8 @@
 #include <PrimitiveShape.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <chrono>
+#define GLM_ENABLE_EXPERIMENTAL
+#include <glm/gtx/euler_angles.hpp>
 
 //Color component
 struct Color 
@@ -25,22 +27,24 @@ struct Transform
 
 	void SetFromMatrix(const glm::mat4& matrix)
 	{
-		// Extract translation
 		position = glm::vec3(matrix[3]);
 
-		// Extract scale
 		scale.x = glm::length(glm::vec3(matrix[0]));
 		scale.y = glm::length(glm::vec3(matrix[1]));
 		scale.z = glm::length(glm::vec3(matrix[2]));
 
-		// Remove scale from rotation matrix
-		glm::mat3 rotationMatrix;
-		rotationMatrix[0] = glm::vec3(matrix[0]) / scale.x;
-		rotationMatrix[1] = glm::vec3(matrix[1]) / scale.y;
-		rotationMatrix[2] = glm::vec3(matrix[2]) / scale.z;
+		constexpr float eps = 1e-6f;
+		if (scale.x < eps || scale.y < eps || scale.z < eps)
+			return;
 
-		// Extract Euler angles (in radians)
-		rotation = glm::degrees(glm::eulerAngles(glm::quat_cast(rotationMatrix)));
+		glm::mat4 rotMat(1.0f);
+		rotMat[0] = glm::vec4(glm::vec3(matrix[0]) / scale.x, 0.0f);
+		rotMat[1] = glm::vec4(glm::vec3(matrix[1]) / scale.y, 0.0f);
+		rotMat[2] = glm::vec4(glm::vec3(matrix[2]) / scale.z, 0.0f);
+
+		glm::vec3 radiansOut;
+		glm::extractEulerAngleXYZ(rotMat, radiansOut.x, radiansOut.y, radiansOut.z);
+		rotation = glm::degrees(radiansOut);   // stored in degrees
 	}
 
 };
@@ -240,4 +244,27 @@ struct AudioComponent {
 	// --- Spatial Settings ---
 	float minDistance = 1.0f;   
 	float maxDistance = 100.0f; 
+};
+class TextureCache {
+public:
+	static const Texture* Get(const std::string& fullPath, const char* type) {
+		static std::unordered_map<std::string, Texture> cache;
+		auto it = cache.find(fullPath);
+		if (it != cache.end()) return &it->second;
+		Texture tex;
+		tex.type = type;
+		tex.path = fullPath;
+		if (!tex.LoadFromFile(fullPath.c_str(), type)) return nullptr;
+		return &cache.emplace(fullPath, tex).first->second;
+	}
+	static const Texture& Fallback() {
+		static Texture fb = [] {
+			Texture t;
+			t.id = t.LoadDefaultTexture();
+			t.type = "texture_diffuse1";
+			t.path = "internal_fallback_pink";
+			return t;
+			}();
+		return fb;
+	}
 };

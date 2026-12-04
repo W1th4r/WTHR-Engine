@@ -1,14 +1,16 @@
 #include "PhysicsWorld.hpp"
+#include <algorithm>
+#include <cmath>
+
 
 PhysicsWorld::PhysicsWorld() : m_Scene(nullptr)
 {
-
 }
 
 PhysicsWorld::PhysicsWorld(Scene* scene) : m_Scene(scene)
 {
-
 }
+
 void PhysicsWorld::SetScene(Scene* scene)
 {
 	m_Scene = scene;
@@ -20,49 +22,52 @@ PhysicsWorld::~PhysicsWorld()
 
 void PhysicsWorld::stepSimulation(float fixedDeltaTime)
 {
-    if(m_Scene->m_SceneState == State::Paused || m_Scene->m_SceneState ==State::Edit)
+	if (!m_Scene)
 		return;
-	entt::registry& reg = m_Scene->GetRegistry();
-	reg.view<RigidBody, Transform>().each([&](entt::entity entity, RigidBody& body, Transform& transform) {
 
-		if (!body.isKinematic && body.useGravity) {
+	if (m_Scene->m_SceneState == State::Paused || m_Scene->m_SceneState == State::Edit)
+		return;
+
+	entt::registry& reg = m_Scene->GetRegistry();
+
+	reg.view<RigidBody, Transform>().each([&](entt::entity entity, RigidBody& body, Transform& transform) {
+		if (!body.isKinematic && body.useGravity)
+		{
 			body.velocity.y += gravity * fixedDeltaTime;
 		}
 
-		body.position += body.velocity * fixedDeltaTime;
+		if (!body.isKinematic)
+		{
+			body.position += body.velocity * fixedDeltaTime;
+		}
 
-		if (body.position.y < -5.0f) {
+		if (body.position.y < -5.0f)
+		{
 			body.position.y = -5.0f;
-
-			if (body.velocity.y < 0.0f) {
+			if (body.velocity.y < 0.0f)
+			{
 				body.velocity.y = 0.0f;
 			}
 		}
 
-		if (body.isKinematic) {
+		if (body.isKinematic)
+		{
 			// body.position = yourManualMovementFunction(entity);
 		}
 
 		transform.position = body.position;
 		});
 
-	detectCollision();
+	detectCollision(fixedDeltaTime);
+
 	reg.view<Bullet, Transform>().each([&](entt::entity entity, Bullet& bullet, Transform& transform) {
 		if (bullet.active)
 		{
 			bullet.position += bullet.velocity * fixedDeltaTime;
-
 			transform.position = bullet.position;
 		}
-
-
 		});
-
-
-
 }
-
-
 
 RigidBody PhysicsWorld::createRigidBody(const RigidBodyDesc& desc)
 {
@@ -91,15 +96,6 @@ void PhysicsWorld::detachCollider(RigidBodyID body, ColliderID collider)
 {
 }
 
-//bool PhysicsWorld::raycast(const Ray& ray, RaycastHit& hit)
-//{
-//	return false;
-//}
-//
-//void PhysicsWorld::overlapQuery(const Shape& shape, const Transform& pose, std::vector<BodyID>& results)
-//{
-//}
-
 void PhysicsWorld::setCollisionCallback(CollisionCallback cb)
 {
 }
@@ -107,184 +103,193 @@ void PhysicsWorld::setCollisionCallback(CollisionCallback cb)
 void PhysicsWorld::setTriggerCallback(TriggerCallback cb)
 {
 }
-void PhysicsWorld::detectCollision()
+
+void PhysicsWorld::detectCollision(float fixedDeltaTime)
 {
-    entt::registry& reg = m_Scene->GetRegistry();
+	if (!m_Scene)
+		return;
 
-    // Spatial hash grid structure
-    struct GridCell {
-        std::vector<entt::entity> entities;
-    };
+	entt::registry& reg = m_Scene->GetRegistry();
 
-    // Use a better cell size based on your game scale
-    float cellSize = 2.0f;
+	struct GridCell
+	{
+		std::vector<entt::entity> entities;
+	};
 
-    // Create spatial hash grid - using unordered_map for sparse grids
-    std::unordered_map<uint64_t, GridCell> grid;
+	const float cellSize = 4.0f;
+	std::unordered_map<uint64_t, GridCell> grid;
 
-    // Hash function to convert grid coordinates to key
-    auto cellKey = [](int x, int y, int z) -> uint64_t {
-        // Use bit mixing for better distribution
-        uint64_t h1 = std::hash<int>{}(x);
-        uint64_t h2 = std::hash<int>{}(y);
-        uint64_t h3 = std::hash<int>{}(z);
-        return h1 ^ (h2 << 1) ^ (h3 << 2);
-        };
+	auto cellKey = [](int x, int y, int z) -> uint64_t {
+		uint64_t h1 = std::hash<int>{}(x);
+		uint64_t h2 = std::hash<int>{}(y);
+		uint64_t h3 = std::hash<int>{}(z);
+		return h1 ^ (h2 * 0x9e3779b97f4a7c15ULL + (h1 << 6) + (h1 >> 2)) ^ (h3 << 2);
+		};
 
-    // Phase 1: Broad phase - build spatial grid
-    auto view = reg.view<RigidBody, Collider, Transform>();
+	// Phase 1: Broad phase - build spatial grid with velocity/step padding
+	auto view = reg.view<RigidBody, Collider, Transform>();
+	view.each([&](entt::entity entity, RigidBody& body, Collider& col, Transform& trans) {
+		glm::vec3 effectiveSize = glm::abs(col.size * trans.scale);
+		glm::vec3 halfExtents = effectiveSize * 0.5f;
 
-    // Reserve space if you know approximate count
-    // grid.reserve(view.size_hint() * 8); // Estimate 8 cells per entity
+		glm::vec3 stepDelta = body.velocity * fixedDeltaTime;
+		glm::vec3 pad = glm::abs(stepDelta) + glm::vec3(0.25f);
 
-    view.each([&](entt::entity entity, RigidBody& body, Collider& col, Transform& trans) {
-        glm::vec3 halfExtents = col.size * 0.5f;
-        glm::vec3 min = trans.position - halfExtents;
-        glm::vec3 max = trans.position + halfExtents;
+		glm::vec3 min = trans.position - halfExtents - pad;
+		glm::vec3 max = trans.position + halfExtents + pad;
 
-        // Calculate grid cells that this AABB touches
-        int minX = static_cast<int>(std::floor(min.x / cellSize));
-        int maxX = static_cast<int>(std::floor(max.x / cellSize));
-        int minY = static_cast<int>(std::floor(min.y / cellSize));
-        int maxY = static_cast<int>(std::floor(max.y / cellSize));
-        int minZ = static_cast<int>(std::floor(min.z / cellSize));
-        int maxZ = static_cast<int>(std::floor(max.z / cellSize));
+		int minX = static_cast<int>(std::floor(min.x / cellSize));
+		int maxX = static_cast<int>(std::floor(max.x / cellSize));
+		int minY = static_cast<int>(std::floor(min.y / cellSize));
+		int maxY = static_cast<int>(std::floor(max.y / cellSize));
+		int minZ = static_cast<int>(std::floor(min.z / cellSize));
+		int maxZ = static_cast<int>(std::floor(max.z / cellSize));
 
-        // Add entity to all overlapping cells
-        for (int x = minX; x <= maxX; ++x) {
-            for (int y = minY; y <= maxY; ++y) {
-                for (int z = minZ; z <= maxZ; ++z) {
-                    uint64_t key = cellKey(x, y, z);
-                    grid[key].entities.push_back(entity);
-                }
-            }
-        }
-        });
+		for (int x = minX; x <= maxX; ++x)
+		{
+			for (int y = minY; y <= maxY; ++y)
+			{
+				for (int z = minZ; z <= maxZ; ++z)
+				{
+					grid[cellKey(x, y, z)].entities.push_back(entity);
+				}
+			}
+		}
+		});
 
-    // Track which pairs we've already processed to avoid duplicates
-    std::unordered_set<uint64_t> processedPairs;
+	std::unordered_set<uint64_t> processedPairs;
 
-    // Phase 2: Narrow phase - check collisions within each cell
-    for (auto& [cellKey, cell] : grid) {
-        auto& entities = cell.entities;
-        size_t count = entities.size();
+	// Phase 2: Narrow phase within each cell
+	for (auto& [key, cell] : grid)
+	{
+		auto& entities = cell.entities;
+		size_t count = entities.size();
+		if (count < 2)
+			continue;
 
-        // Skip cells with 0 or 1 entities
-        if (count < 2) continue;
+		for (size_t i = 0; i < count; ++i)
+		{
+			entt::entity entityA = entities[i];
 
-        // Check all unique pairs in this cell
-        for (size_t i = 0; i < count; ++i) {
-            entt::entity entityA = entities[i];
+			for (size_t j = i + 1; j < count; ++j)
+			{
+				entt::entity entityB = entities[j];
+				if (entityA == entityB)
+					continue;
 
-            for (size_t j = i + 1; j < count; ++j) {
-                entt::entity entityB = entities[j];
+				entt::entity smaller = entityA < entityB ? entityA : entityB;
+				entt::entity larger = entityA < entityB ? entityB : entityA;
+				uint64_t pairId = (static_cast<uint64_t>(smaller) << 32) | static_cast<uint64_t>(larger);
 
-                // Create unique pair ID (ordered to avoid duplicates)
-                entt::entity smaller = entityA < entityB ? entityA : entityB;
-                entt::entity larger = entityA < entityB ? entityB : entityA;
+				if (!processedPairs.insert(pairId).second)
+					continue;
 
-                uint64_t pairId = (static_cast<uint64_t>(smaller) << 32) | static_cast<uint64_t>(larger);
+				auto& bodyA = reg.get<RigidBody>(entityA);
+				auto& colA = reg.get<Collider>(entityA);
+				auto& transA = reg.get<Transform>(entityA);
 
-                // Skip if we've already processed this pair
-                if (processedPairs.find(pairId) != processedPairs.end()) {
-                    continue;
-                }
+				auto& bodyB = reg.get<RigidBody>(entityB);
+				auto& colB = reg.get<Collider>(entityB);
+				auto& transB = reg.get<Transform>(entityB);
 
-                processedPairs.insert(pairId);
+				glm::vec3 halfA = glm::abs(colA.size * transA.scale) * 0.5f;
+				glm::vec3 halfB = glm::abs(colB.size * transB.scale) * 0.5f;
 
-                // Get components
-                auto [bodyA, colA, transA] = reg.get<RigidBody, Collider, Transform>(entityA);
-                auto [bodyB, colB, transB] = reg.get<RigidBody, Collider, Transform>(entityB);
+				glm::vec3 minA = transA.position - halfA;
+				glm::vec3 maxA = transA.position + halfA;
+				glm::vec3 minB = transB.position - halfB;
+				glm::vec3 maxB = transB.position + halfB;
 
-                // Fast AABB overlap test
-                glm::vec3 halfA = colA.size * 0.5f;
-                glm::vec3 halfB = colB.size * 0.5f;
+				if (maxA.x < minB.x || minA.x > maxB.x ||
+					maxA.y < minB.y || minA.y > maxB.y ||
+					maxA.z < minB.z || minA.z > maxB.z)
+				{
+					continue;
+				}
 
-                glm::vec3 minA = transA.position - halfA;
-                glm::vec3 maxA = transA.position + halfA;
-                glm::vec3 minB = transB.position - halfB;
-                glm::vec3 maxB = transB.position + halfB;
-
-                // Early out if no overlap
-                if (maxA.x < minB.x || minA.x > maxB.x ||
-                    maxA.y < minB.y || minA.y > maxB.y ||
-                    maxA.z < minB.z || minA.z > maxB.z) {
-                    continue;
-                }
-
-                // Detailed collision resolution
-                resolveCollision(bodyA, colA, transA, bodyB, colB, transB);
-            }
-        }
-    }
+				resolveCollision(bodyA, colA, transA, bodyB, colB, transB);
+			}
+		}
+	}
 }
-// Extract collision resolution to separate function
 void PhysicsWorld::resolveCollision(RigidBody& bodyA, Collider& colA, Transform& transA,
-    RigidBody& bodyB, Collider& colB, Transform& transB)
+	RigidBody& bodyB, Collider& colB, Transform& transB)
 {
-    glm::vec3 colA_halfExtents = colA.size * 0.5f;
-    glm::vec3 colB_halfExtents = colB.size * 0.5f;
+	const float invMassA = (bodyA.isKinematic || bodyA.mass <= 0.0f) ? 0.0f : (1.0f / bodyA.mass);
+	const float invMassB = (bodyB.isKinematic || bodyB.mass <= 0.0f) ? 0.0f : (1.0f / bodyB.mass);
+	const float invMassSum = invMassA + invMassB;
 
-    glm::vec3 minA = transA.position - colA_halfExtents;
-    glm::vec3 maxA = transA.position + colA_halfExtents;
-    glm::vec3 minB = transB.position - colB_halfExtents;
-    glm::vec3 maxB = transB.position + colB_halfExtents;
+	if (invMassSum <= 0.0f)
+		return;
 
-    // Compute overlap
-    glm::vec3 overlap;
-    overlap.x = std::min(maxA.x - minB.x, maxB.x - minA.x);
-    overlap.y = std::min(maxA.y - minB.y, maxB.y - minA.y);
-    overlap.z = std::min(maxA.z - minB.z, maxB.z - minA.z);
+	glm::vec3 halfA = glm::abs(colA.size * transA.scale) * 0.5f;
+	glm::vec3 halfB = glm::abs(colB.size * transB.scale) * 0.5f;
 
-    // Prioritize Y-axis stacking
-    if (overlap.y < overlap.x && overlap.y < overlap.z)
-    {
-        float push = overlap.y;
+	glm::vec3 minA = transA.position - halfA;
+	glm::vec3 maxA = transA.position + halfA;
+	glm::vec3 minB = transB.position - halfB;
+	glm::vec3 maxB = transB.position + halfB;
 
-        if (!bodyA.isKinematic && !bodyB.isKinematic)
-        {
-            bodyA.position.y -= push / 2.0f;
-            bodyB.position.y += push / 2.0f;
-            bodyA.velocity.y = 0.0f;
-            bodyB.velocity.y = 0.0f;
-        }
-        else if (!bodyA.isKinematic)
-        {
-            bodyA.position.y -= push;
-            bodyA.velocity.y = 0.0f;
-        }
-        else if (!bodyB.isKinematic)
-        {
-            bodyB.position.y += push;
-            bodyB.velocity.y = 0.0f;
-        }
-    }
-    else
-    {
-        float pushX = overlap.x;
-        float pushZ = overlap.z;
+	float overlapX = std::min(maxA.x, maxB.x) - std::max(minA.x, minB.x);
+	float overlapY = std::min(maxA.y, maxB.y) - std::max(minA.y, minB.y);
+	float overlapZ = std::min(maxA.z, maxB.z) - std::max(minA.z, minB.z);
 
-        if (!bodyA.isKinematic && !bodyB.isKinematic)
-        {
-            bodyA.position.x -= pushX / 2.0f;
-            bodyB.position.x += pushX / 2.0f;
+	if (overlapX < 0.0f || overlapY < 0.0f || overlapZ < 0.0f)
+		return;
 
-            bodyA.position.z -= pushZ / 2.0f;
-            bodyB.position.z += pushZ / 2.0f;
-        }
-        else if (!bodyA.isKinematic)
-        {
-            bodyA.position.x -= pushX;
-            bodyA.position.z -= pushZ;
-        }
-        else if (!bodyB.isKinematic)
-        {
-            bodyB.position.x += pushX;
-            bodyB.position.z += pushZ;
-        }
-    }
+	// Tune restitution (0.0f = no bounce, 0.2f = slight bounce)
+	const float restitution = 1.0f;
 
-    // Sync transforms
-    transA.position = bodyA.position;
-    transB.position = bodyB.position;
+	// Choose axis of minimum penetration (slight bias toward Y for stacking/grounding)
+	float pen = 0.0f;
+	float sign = 1.0f;
+	int axis = 0; // 0 = X, 1 = Y, 2 = Z
+
+	if (overlapY <= overlapX * 1.05f && overlapY <= overlapZ * 1.05f)
+	{
+		axis = 1;
+		pen = overlapY;
+		sign = (transA.position.y >= transB.position.y) ? 1.0f : -1.0f;
+	}
+	else if (overlapX <= overlapZ)
+	{
+		axis = 0;
+		pen = overlapX;
+		sign = (transA.position.x >= transB.position.x) ? 1.0f : -1.0f;
+	}
+	else
+	{
+		axis = 2;
+		pen = overlapZ;
+		sign = (transA.position.z >= transB.position.z) ? 1.0f : -1.0f;
+	}
+
+	// Normal points along +axis * sign (from B toward A when sign > 0)
+	glm::vec3 n(0.0f);
+	n[axis] = sign;
+
+	// 1. Positional depenetration weighted by inverse mass
+	float ratioA = invMassA / invMassSum;
+	float ratioB = invMassB / invMassSum;
+
+	bodyA.position[axis] += sign * pen * ratioA;
+	bodyB.position[axis] -= sign * pen * ratioB;
+
+	// 2. Action-reaction velocity impulse along normal n
+	glm::vec3 relVel = bodyA.velocity - bodyB.velocity;
+	float velAlongNormal = glm::dot(relVel, n);
+
+	// Only apply impulse if bodies are moving toward each other along n
+	if (velAlongNormal < 0.0f)
+	{
+		float j = -(1.0f + restitution) * velAlongNormal / invMassSum;
+		glm::vec3 impulse = j * n;
+
+		bodyA.velocity += impulse * invMassA;
+		bodyB.velocity -= impulse * invMassB;
+	}
+
+	// Sync transforms
+	transA.position = bodyA.position;
+	transB.position = bodyB.position;
 }
